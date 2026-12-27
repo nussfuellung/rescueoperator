@@ -231,6 +231,10 @@ export class Game {
   running = false;
   speed = 1;
   time = 0;
+  /** Echtzeit, die das Spiel gelaufen ist: Reaktionsfristen für Spieler folgen ihr statt der Spielzeit,
+   *  damit sie beim Vorspulen nicht mitschrumpfen (bei 8-fach legte ein Anrufer sonst nach gut 10 s auf) */
+  private realNow = 0;
+  private realStart = new Map<string, number>();
   players: Player[] = [];
   calls: CallState[] = [];
   incidents: IncidentState[] = [];
@@ -348,6 +352,15 @@ export class Game {
   private expDelay(perHour: number) {
     if (perHour <= 0) return Infinity;
     return -Math.log(1 - this.rng()) * (3_600_000 / perHour);
+  }
+  /** Echtzeit in ms, seit der Spieler auf etwas reagieren soll (Anruf klingelt, Sprechwunsch offen) */
+  private realWaited(key: string) {
+    let start = this.realStart.get(key);
+    if (start === undefined) {
+      start = this.realNow;
+      this.realStart.set(key, start);
+    }
+    return this.realNow - start;
   }
   private after(ms: number, fn: () => void) {
     this.scheduled.push({ at: this.time + ms, fn });
@@ -1161,7 +1174,7 @@ export class Game {
     call.state = 'active';
     call.takerId = player.id;
     call.answeredAt = this.time;
-    const waited = (this.time - call.ringStart) / 1000;
+    const waited = this.realWaited(`call:${call.id}`) / 1000;
     this.score.callsAnswered++;
     this.answerSum += waited;
     this.score.avgAnswerSec = this.answerSum / this.score.callsAnswered;
@@ -3461,6 +3474,7 @@ export class Game {
     if (!this.running) return;
     const dt = realDtMs * this.speed;
     this.time += dt;
+    this.realNow += realDtMs;
     this.checkDienst();
     this.checkIvena();
 
@@ -3498,7 +3512,7 @@ export class Game {
 
     // unbeantwortete Anrufe
     for (const c of this.calls) {
-      if (c.state === 'ringing' && c.kind === 'rtw' && this.time - c.ringStart > RTW_PHONE_GIVEUP_MS) {
+      if (c.state === 'ringing' && c.kind === 'rtw' && this.realWaited(`call:${c.id}`) > RTW_PHONE_GIVEUP_MS) {
         c.state = 'ended';
         c.missed = true;
         c.endedAt = this.time;
@@ -3507,7 +3521,7 @@ export class Game {
         if (u && u.task === 'awaitHospital' && !u.hospitalId) this.requestSpeak(u, 'zielklinik', this.zielklinikText(u, this.patientOf(u)?.pzc ?? ''));
         continue;
       }
-      if (c.state === 'ringing' && c.kind === '112' && this.time - c.ringStart > MISSED_AFTER_MS) {
+      if (c.state === 'ringing' && c.kind === '112' && this.realWaited(`call:${c.id}`) > MISSED_AFTER_MS) {
         c.state = 'ended';
         c.missed = true;
         c.endedAt = this.time;
@@ -3583,7 +3597,7 @@ export class Game {
         u.timer = undefined;
         this.finishHospital(u);
       }
-      if (u.speak && !u.speak.answered && this.time - u.speak.since > (u.speak.prio ? PRIO_PENALTY_MS : SPEAK_PENALTY_MS)) {
+      if (u.speak && !u.speak.answered && this.realWaited(`speak:${u.id}:${u.speak.since}`) > (u.speak.prio ? PRIO_PENALTY_MS : SPEAK_PENALTY_MS)) {
         const key = `${u.id}:${u.speak.since}`;
         if (!this.penalized.has(key)) {
           this.penalized.add(key);
@@ -3615,6 +3629,14 @@ export class Game {
         const u = inc.unitIds.map((id) => this.unit(id)!).find((x) => x.task === 'onScene');
         if (u) this.revealAndReport(inc, truth, u);
       }
+    }
+    // Reaktionsfristen von angenommenen Anrufen und beantworteten Sprechwünschen vergessen
+    if (this.realStart.size) {
+      const offen = new Set([
+        ...this.calls.filter((c) => c.state === 'ringing').map((c) => `call:${c.id}`),
+        ...this.units.filter((u) => u.speak && !u.speak.answered).map((u) => `speak:${u.id}:${u.speak!.since}`),
+      ]);
+      for (const k of this.realStart.keys()) if (!offen.has(k)) this.realStart.delete(k);
     }
     // abgeschlossene Einsätze nach 10 min aus der Liste ins Archiv verschieben
     const alt = (i: IncidentState) => i.status === 'abgeschlossen' && this.time - (i.closedAt ?? 0) >= 600_000;
