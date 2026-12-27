@@ -2023,7 +2023,7 @@ export class Game {
   private anfahrtEreignis(u: UnitState, inc: IncidentState, art?: 'halt' | 'defekt') {
     if (u.crewPlayerId || u.fremd || this.typeOf(u)?.air) return;
     const r = this.rng();
-    art ??= r < 0.006 ? 'defekt' : r < 0.05 ? 'halt' : undefined;
+    art ??= r < 0.004 ? 'defekt' : r < 0.035 ? 'halt' : undefined;
     if (!art) return;
     const unterwegs = () => u.task === 'toScene' && u.incidentId === inc.id && !!u.route;
     if (art === 'halt') {

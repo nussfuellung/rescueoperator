@@ -334,8 +334,8 @@ export const STAMM_PERSONEN: StammPerson[] = [
 ];
 
 /** Anteil der zufälligen Notrufe, die von einem Stammanrufer kommen, und Mindestabstand zwischen zwei Anrufen derselben Person */
-export const STAMM_ANTEIL = 0.05;
-export const STAMM_ABSTAND_MS = 40 * 60_000;
+export const STAMM_ANTEIL = 0.03;
+export const STAMM_ABSTAND_MS = 60 * 60_000;
 
 export function stammVorlage(rng: Rng, p: StammPerson): string {
   const total = p.tpls.reduce((s, t) => s + t.w, 0);
