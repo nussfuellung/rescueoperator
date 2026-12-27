@@ -1,5 +1,5 @@
 // AAO-Logik: Abdeckung von Anforderungen und Alarmierungsvorschlag.
-import { AIR_SPEED, AIR_TURNOUT } from './catalog';
+import { AIR_SPEED, AIR_TURNOUT, HILFSFRIST_MS } from './catalog';
 import type { RoadGraph } from './geo';
 import type { IncidentState, Scenario, UnitState, Vec, VehicleType } from './types';
 
@@ -24,7 +24,9 @@ export function coverage(
   }
   for (const u of pool) {
     if (used.has(u.id)) continue;
-    const fills = types.get(u.type)?.fills ?? [u.type];
+    const t = types.get(u.type);
+    // Alarmiert zählt auch die Rückfallebene (UG Rett für einen RTW)
+    const fills = [...(t?.fills ?? [u.type]), ...(t?.rueckfall ?? [])];
     const need = fills.find((f) => (left[f] ?? 0) > 0);
     if (need) {
       left[need]--;
@@ -59,6 +61,16 @@ export interface ProposalEntry {
   need: string;
   /** Fahrzeug steht noch in Status 8 an der Klinik, Zeit enthält den Rest der Übergabe */
   s8?: boolean;
+  /** Rückfallebene: kein passendes Fahrzeug innerhalb der Hilfsfrist (UG Rett statt Regel-RTW) */
+  rueckfall?: boolean;
+}
+
+/** Ausrückzeit in Sekunden (von, bis) für ein Fahrzeug auf der Wache */
+export function ausrueckSpanne(t: VehicleType | undefined, career: boolean, rufbereit?: boolean): [number, number] {
+  if (t?.air) return [AIR_TURNOUT - 30, AIR_TURNOUT + 30];
+  if (rufbereit && t?.rufbereitschaft) return t.rufbereitschaft;
+  if (t?.ausrueck) return t.ausrueck;
+  return career ? [40, 90] : [180, 330];
 }
 
 /** AAO-Vorschlag: für jede Anforderung das schnellste freie Fahrzeug, auch aus Status 8 nach der Übergabe */
@@ -92,6 +104,27 @@ export function computeProposal(
       }
     }
   }
+  // Rückfallebene: Kommt das reguläre Fahrzeug nicht innerhalb der Hilfsfrist (oder gibt es keins), und ist die
+  // Rückfallebene schneller da, wird sie stattdessen vorgeschlagen
+  const frist = HILFSFRIST_MS / 1000;
+  for (const [need, count] of Object.entries(left)) {
+    const regular = out.filter((o) => o.need === need);
+    const slow = regular.filter((o) => o.seconds > frist).sort((a, b) => b.seconds - a.seconds);
+    const fehlt = count - regular.length;
+    const kandidaten = free.filter((x) => !taken.has(x.u.id) && types.get(x.u.type)?.rueckfall?.includes(need));
+    for (let i = 0; i < fehlt + slow.length && kandidaten.length; i++) {
+      const ersetzt = i < fehlt ? undefined : slow[i - fehlt];
+      const x = kandidaten[0];
+      if (ersetzt && x.seconds >= ersetzt.seconds) break;
+      kandidaten.shift();
+      taken.add(x.u.id);
+      if (ersetzt) {
+        out.splice(out.indexOf(ersetzt), 1);
+        taken.delete(ersetzt.unitId);
+      }
+      out.push({ unitId: x.u.id, seconds: x.seconds, need, rueckfall: true, ...(x.s8 ? { s8: true } : {}) });
+    }
+  }
   return out;
 }
 
@@ -118,7 +151,9 @@ export function freeUnitTimes(scn: Scenario, graph: RoadGraph, units: UnitState[
         return { u, seconds: fahrt + rest, s8: true };
       }
       if (types.get(u.type)?.air) return { u, seconds: Math.hypot(u.x - pos.x, u.y - pos.y) / AIR_SPEED + (u.baseStatus === 2 ? AIR_TURNOUT : 8) };
-      const turnout = u.baseStatus === 2 ? (career ? 60 : 250) : 8;
+      const t = types.get(u.type);
+      const eigen = t?.ausrueck || (u.rufbereit && t?.rufbereitschaft) ? ausrueckSpanne(t, !!career, u.rufbereit) : undefined;
+      const turnout = u.baseStatus === 2 ? (eigen ? (eigen[0] + eigen[1]) / 2 : career ? 60 : 250) : 8;
       return { u, seconds: (n >= 0 ? time[n] : Infinity) / factor + turnout };
     })
     .filter((x) => isFinite(x.seconds))

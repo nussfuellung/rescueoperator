@@ -97,6 +97,7 @@ const ORG: Record<string, string> = {
   BGW: 'Bergwacht',
   PLK: 'Pelikan',
   RT: 'Rettung',
+  KAT: 'Kater',
 };
 
 const PLACE: Record<string, string> = {
@@ -138,6 +139,66 @@ export function splitFunk(funk: string): { org: string; code: string; place: str
   const org = ORG[m[1]] ?? m[1];
   const code = m[2];
   return { org, code, place: PLACE[code] ?? code, nr: m[3] };
+}
+
+/**
+ * Führungsdienste und Unterstützungsgruppen: in lstsim meist „Inaktiv“ mit Zusatz im Rufnamen,
+ * z. B. „RK MSP 10/2 (ELRD)“, „KAT WÜ 6/51 (ORGL)“, „KAT MSP 76/8 (LNA)“, „RK MSP 41/71/70 (UG)“.
+ * In eigenen Ergänzungslisten auch als Typ „UG-RETT“ bzw. „UG-SANEL“.
+ */
+export function fuehrungsTyp(v: LstsimVehicle): VehicleTypeId | null {
+  const typ = v.typ.toUpperCase();
+  if (typ === 'UG-RETT') return 'UGRETT';
+  if (typ === 'UG-SANEL') return 'UGSANEL';
+  if (typ !== 'INAKTIV') return null;
+  if (/\(ELRD\)/i.test(v.funk)) return 'ELRD';
+  if (/\(ORGL\)/i.test(v.funk)) return 'ORGL';
+  if (/\(LNA\)/i.test(v.funk)) return 'LNA';
+  if (/\(UG\)/i.test(v.funk) && /\b71\/70\b/.test(v.funk)) return 'UGRETT';
+  return null;
+}
+
+const stationNameOf = (name: string) => name.replace(/^\d\.\d\s+/, '').replace(/^FR\s+/, 'FF ').replace(/^RW\s+/, 'Rettungswache ');
+
+/**
+ * Ergänzt ELRD, OrgL, LNA, UG SanEL und UG Rett aus einer Liste im lstsim-Format, ohne die übrigen Wachen
+ * anzufassen: an der Wache gleichen Namens, sonst an einer Rettungswache in der Nähe, sonst an einer neuen.
+ * Fahrzeuge, deren Funkrufname es schon gibt, bleiben unverändert.
+ */
+export function applyFuehrung(scn: Scenario, text: string): LstsimResult {
+  if (!scn.geo) return { notes: [], stations: 0, vehicles: 0 };
+  for (const t of DEFAULT_VEHICLE_TYPES) if (!scn.vehicleTypes.some((x) => x.id === t.id)) scn.vehicleTypes.push({ ...t });
+  const bbox = scn.geo.bbox;
+  const vorhanden = new Set(scn.stations.flatMap((s) => s.vehicles.map((v) => v.callsign)));
+  let vehicles = 0;
+  let created = 0;
+  const neu: string[] = [];
+  for (const s of parseLstsim(text)) {
+    if (!isFinite(s.lat) || (bbox && (s.lat < bbox.south || s.lat > bbox.north || s.lon < bbox.west || s.lon > bbox.east))) continue;
+    const p = latLonToLocal(scn.geo, { lat: s.lat, lon: s.lon });
+    const name = stationNameOf(s.name);
+    for (const v of s.vehicles) {
+      const type = fuehrungsTyp(v);
+      const f = splitFunk(v.funk);
+      if (!type || !f) continue;
+      const callsign = `${f.org} ${f.place} ${f.nr}`;
+      if (vorhanden.has(callsign)) continue;
+      let st =
+        scn.stations.find((x) => x.name === name) ??
+        scn.stations.filter((x) => x.kind === 'rettungswache' && dist(x, p) < 500).sort((a, b) => dist(a, p) - dist(b, p))[0];
+      if (!st) {
+        st = { id: `s_fue_${scn.stations.length}_${created++}`, name, kind: 'rettungswache', career: false, x: p.x, y: p.y, vehicles: [] };
+        scn.stations.push(st);
+      }
+      const dienst = v.dienst.map(parseDienst).filter((d): d is Dienstzeit => !!d);
+      st.vehicles.push({ id: `v_fue_${v.id ?? callsign.replace(/\W+/g, '_')}`, callsign, type, ...(dienst.length ? { dienst } : {}) });
+      vorhanden.add(callsign);
+      vehicles++;
+      neu.push(`${callsign} (${type})`);
+    }
+  }
+  ensureTmo(scn);
+  return { notes: neu.length ? [`Führungsdienste und Unterstützungsgruppen ergänzt: ${neu.join(', ')}.`] : [], stations: created, vehicles };
 }
 
 /** Fahrzeugtyp des Spiels zum lstsim-Typ; null = nicht übernehmen */
@@ -187,7 +248,7 @@ export function applyLstsim(scn: Scenario, text: string): LstsimResult {
   if (!scn.geo) return { notes: ['Die Liste braucht eine echte Karte (OpenStreetMap-Import) mit Koordinaten.'], stations: 0, vehicles: 0 };
   const list = parseLstsim(text);
   const notes: string[] = [];
-  const skipped = { dummy: 0, inaktiv: 0, virtuell: 0, rth: 0, alias: 0, aussen: 0, typ: 0 };
+  const skipped = { dummy: 0, inaktiv: 0, virtuell: 0, rth: 0, alias: 0, aussen: 0, typ: 0, fuehrung: 0 };
   const bbox = scn.geo.bbox;
   const inBox = (s: LstsimStation) => !bbox || (s.lat >= bbox.south && s.lat <= bbox.north && s.lon >= bbox.west && s.lon <= bbox.east);
   for (const t of DEFAULT_VEHICLE_TYPES) if (!scn.vehicleTypes.some((x) => x.id === t.id)) scn.vehicleTypes.push({ ...t });
@@ -220,7 +281,7 @@ export function applyLstsim(scn: Scenario, text: string): LstsimResult {
     const p = latLonToLocal(scn.geo, { lat: s.lat, lon: s.lon });
     const isFw = /feuerwehr/i.test(s.org) || /^FR\s/.test(s.name);
     const career = /Berufsfeuerwehr/i.test(s.org);
-    const stationName = s.name.replace(/^\d\.\d\s+/, '').replace(/^FR\s+/, 'FF ').replace(/^RW\s+/, 'Rettungswache ');
+    const stationName = stationNameOf(s.name);
     // Feste FF-Wache am selben Ort weiterverwenden
     let st: Station | undefined;
     if (isFw && !career) st = oldFf.filter((f) => dist(f, p) < 1200).sort((a, b) => dist(a, p) - dist(b, p))[0];
@@ -230,6 +291,11 @@ export function applyLstsim(scn: Scenario, text: string): LstsimResult {
     for (const { v, f } of parsed) if (f && !COUNTY.has(f.code) && v.typ !== 'Inaktiv') localCodes.add(`${f.code}:${v.typ}`);
     const byCallsign = new Map<string, VehicleDef>();
     for (const { v, f } of parsed) {
+      // Führungsdienste und UG kommen danach über applyFuehrung dazu
+      if (fuehrungsTyp(v)) {
+        skipped.fuehrung++;
+        continue;
+      }
       if (v.typ === 'Inaktiv') {
         skipped.inaktiv++;
         continue;
@@ -311,7 +377,9 @@ export function applyLstsim(scn: Scenario, text: string): LstsimResult {
   if (skipped.aussen) sk.push(`${skipped.aussen} Fahrzeuge außerhalb der Karte`);
   if (skipped.typ) sk.push(`${skipped.typ} Fahrzeuge mit unbekanntem Typ`);
   if (sk.length) notes.push(`Nicht übernommen: ${sk.join(', ')}.`);
-  return { notes, stations: created, vehicles };
+  const fue = applyFuehrung(scn, text);
+  notes.push(...fue.notes);
+  return { notes, stations: created + fue.stations, vehicles: vehicles + fue.vehicles };
 }
 
 /** ISO-Kalenderwoche eines Datums */

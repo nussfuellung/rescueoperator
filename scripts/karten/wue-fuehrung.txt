@@ -1,0 +1,22 @@
+1.2 RW Würzburg BRK
+Organisation:	Bayerisches Rotes Kreuz
+Koordinaten:	49.787083,9.943181
+Typ	Funkrufname	Dienstzeiten	ID
+UG-SANEL	KAT WÜ 14/1		9100001
+1.2 RW Lohr
+Organisation:	Bayerisches Rotes Kreuz
+Koordinaten:	49.9900011,9.5727008
+Typ	Funkrufname	Dienstzeiten	ID
+UG-RETT	RK MSP 42/71/70		9100002
+2.2 Bereitschaft Marktheidenfeld
+Organisation:	Bayerisches Rotes Kreuz
+Koordinaten:	49.8516443,9.6124242
+Typ	Funkrufname	Dienstzeiten	ID
+UG-SANEL	KAT MSP 14/1		9100003
+UG-RETT	RK MSP 43/71/70		9100004
+2.2 Bereitschaft Kitzingen
+Organisation:	Bayerisches Rotes Kreuz
+Koordinaten:	49.7393529,10.1473251
+Typ	Funkrufname	Dienstzeiten	ID
+UG-SANEL	KAT KT 14/1		9100005
+UG-RETT	RK KT 1/71/70		9100006

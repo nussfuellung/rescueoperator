@@ -58,6 +58,17 @@ export interface VehicleType {
   transport?: boolean;
   /** Luftfahrzeug: fliegt in gerader Linie */
   air?: boolean;
+  /** Ausrückzeit von der Wache in Sekunden (von, bis); fehlt = nach Organisation bzw. Wache */
+  ausrueck?: [number, number];
+  /** Außerhalb der Dienstzeit in Rufbereitschaft statt außer Dienst: Ausrückzeit in Sekunden (von, bis) */
+  rufbereitschaft?: [number, number];
+  /**
+   * Anforderungen, die das Fahrzeug nur als Rückfallebene erfüllt (UG Rett für RTW): Im AAO-Vorschlag nur,
+   * wenn kein passendes Fahrzeug innerhalb der Hilfsfrist eintreffen kann; alarmiert zählt es voll.
+   */
+  rueckfall?: VehicleTypeId[];
+  /** Führungskraft oder Führungsunterstützung des Rettungsdienstes an der Einsatzstelle */
+  fuehrung?: 'elrd' | 'orgl' | 'lna' | 'ugsanel';
 }
 
 export interface VehicleDef {
@@ -190,6 +201,8 @@ export interface Scenario {
   settings: ScenarioSettings;
   /** Nur bei echten Karten: Projektion für Kartenkacheln */
   geo?: GeoRef;
+  /** ELRD, SanEL und UG wurden einmal in die AAO übernommen (danach bleiben eigene Änderungen erhalten) */
+  aaoFuehrung?: boolean;
   /** Nur bei echten Karten: echte Hausnummern */
   addresses?: Address[];
   /** Bereitstellungsräume für die Gebietsabsicherung */
@@ -329,6 +342,8 @@ export interface UnitState {
   voranmeldung?: { art: string; hospitalId: string; t?: number };
   /** Verlegung: zwischen den Ärzten vereinbarte Zielklinik */
   verlegungNach?: string;
+  /** Außerhalb der Dienstzeit in Rufbereitschaft (längere Ausrückzeit) */
+  rufbereit?: boolean;
 }
 
 export interface CallLine {

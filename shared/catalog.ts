@@ -23,7 +23,32 @@ export const DEFAULT_VEHICLE_TYPES: VehicleType[] = [
   { id: 'HVO', label: 'First Responder', org: 'RD', funkNr: 79, fills: ['HVO'], speedFactor: 1.1 },
   { id: 'RTH', label: 'RTH', org: 'RD', funkNr: 0, fills: ['RTH', 'NEF'], speedFactor: 1, air: true },
   { id: 'GWW', label: 'GW-Wasserrettung', org: 'FW', funkNr: 91, fills: ['GWW'], speedFactor: 0.9 },
+  // Führung im Rettungsdienst (AVBayRDG § 10 und § 11) und Unterstützungsgruppen
+  { id: 'ELRD', label: 'ELRD', org: 'RD', funkNr: 10, fills: ['ELRD'], speedFactor: 1.15, ausrueck: [60, 120], rufbereitschaft: [480, 720], fuehrung: 'elrd' },
+  { id: 'ORGL', label: 'OrgL', org: 'RD', funkNr: 6, fills: ['ORGL', 'ELRD'], speedFactor: 1.1, ausrueck: [60, 120], rufbereitschaft: [480, 720], fuehrung: 'orgl' },
+  { id: 'LNA', label: 'LNA', org: 'RD', funkNr: 76, fills: ['LNA'], speedFactor: 1.15, ausrueck: [60, 120], rufbereitschaft: [480, 720], fuehrung: 'lna' },
+  { id: 'UGSANEL', label: 'UG SanEL', org: 'RD', funkNr: 14, fills: ['UGSANEL'], speedFactor: 0.95, ausrueck: [600, 900], fuehrung: 'ugsanel' },
+  { id: 'UGRETT', label: 'UG Rett', org: 'RD', funkNr: 71, fills: ['UGRETT'], rueckfall: ['RTW'], speedFactor: 0.95, transport: true, ausrueck: [600, 900] },
 ];
+
+/** Führungs- und Unterstützungskräfte, die nur in die Lage kommen, wenn die Leitstelle solche Fahrzeuge hat */
+export const FUEHRUNG_TYPEN = ['ELRD', 'ORGL', 'LNA', 'UGSANEL', 'UGRETT'];
+
+/** Zusätzliche AAO für ELRD, SanEL (OrgL, LNA) und Unterstützungsgruppen je Stichwort */
+export const AAO_FUEHRUNG: Record<string, Record<string, number>> = {
+  'RD 3': { ELRD: 1 },
+  'RD 4': { ELRD: 1 },
+  'RD 5': { ELRD: 1 },
+  'THL 4': { ELRD: 1 },
+  'B 5': { ELRD: 1 },
+  'ABC EXPLOSION': { ELRD: 1 },
+  'RD MANV 10 – 15': { ELRD: 1, ORGL: 1, LNA: 1, UGSANEL: 1, UGRETT: 1 },
+  'RD MANV 16 – 25': { ELRD: 1, ORGL: 1, LNA: 1, UGSANEL: 1, UGRETT: 2 },
+  'THL 5': { ELRD: 1, ORGL: 1, LNA: 1, UGSANEL: 1 },
+  'B 6': { ELRD: 1, ORGL: 1, LNA: 1, UGSANEL: 1 },
+  'THL VU ZUG': { ELRD: 1, ORGL: 1, LNA: 1, UGSANEL: 1 },
+  'THL GEBÄUDEEINSTURZ': { ELRD: 1, ORGL: 1, LNA: 1, UGSANEL: 1 },
+};
 
 // Einsatzstichworte nach der bayerischen Alarmierungsbekanntmachung (ABek, Anlage zu Nr. 2.1.4).
 // Die Mindestanforderungen der ABek (Trupp, Staffel, Gruppe, Löschwasser, Rettungssätze) sind auf Fahrzeugtypen umgelegt.
@@ -87,6 +112,21 @@ export const DEFAULT_STICHWORTE: Stichwort[] = [
   { code: 'ABC GEFAHRSTOFFMELDEANLAGE', label: 'Gefahrstoffmeldeanlage', category: 'ABC', aao: { HLF: 1 } },
   { code: 'SONST', label: 'Sonstiger Einsatz', category: 'SONST', aao: {} },
 ];
+
+for (const sw of DEFAULT_STICHWORTE) Object.assign(sw.aao, AAO_FUEHRUNG[sw.code]);
+
+/**
+ * Neue Fahrzeugtypen in ältere Leitstellen übernehmen und ELRD, SanEL und UG einmalig in die AAO eintragen.
+ * Eigene Änderungen an der AAO bleiben danach erhalten.
+ */
+export function ensureFuehrung(scn: { vehicleTypes: VehicleType[]; stichworte: Stichwort[]; aaoFuehrung?: boolean }): void {
+  for (const t of DEFAULT_VEHICLE_TYPES) if (FUEHRUNG_TYPEN.includes(t.id) && !scn.vehicleTypes.some((x) => x.id === t.id)) scn.vehicleTypes.push(structuredClone(t));
+  if (scn.aaoFuehrung) return;
+  // Alte Stichwortnamen zuerst umbenennen, damit die AAO auch dort ankommt
+  ensureStichworte(scn);
+  scn.aaoFuehrung = true;
+  for (const sw of scn.stichworte) for (const [k, n] of Object.entries(AAO_FUEHRUNG[sw.code] ?? {})) sw.aao[k] ??= n;
+}
 
 /** Alte Stichworte früherer Versionen -> ABek */
 export const STICHWORT_ALIAS: Record<string, string> = {

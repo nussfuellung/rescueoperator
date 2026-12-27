@@ -75,7 +75,7 @@ const EINHEITEN: [string, string][] = [
 ];
 
 /** Abkürzungen, die man Buchstabe für Buchstabe spricht, espeak-ng aber als Wort liest */
-const BUCHSTABIEREN = ['ILS', 'ELW', 'NEF', 'SEG', 'OVD', 'EKG', 'COPD', 'SAB', 'OSG', 'ASB', 'JUH', 'CO', 'PA', 'ÖEL', 'UG', 'VU', 'OP', 'EL'];
+const BUCHSTABIEREN = ['ILS', 'ELW', 'NEF', 'SEG', 'ELRD', 'LNA', 'OVD', 'EKG', 'COPD', 'SAB', 'OSG', 'ASB', 'JUH', 'CO', 'PA', 'ÖEL', 'UG', 'VU', 'OP', 'EL'];
 
 /** Abkürzungen, die ausgeschrieben werden */
 const AUSSCHREIBEN: [string, string][] = [

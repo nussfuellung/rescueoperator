@@ -1,9 +1,9 @@
 // Autoritative Spielsimulation: Notrufe, Einsätze, Fahrzeuge, Funk, Wertung.
-import { AIR_SPEED, AIR_TURNOUT, FMS_TEXT, HILFSFRIST_MS, ensureStichworte, radioName, shortCallsign } from '../shared/catalog';
+import { AIR_SPEED, AIR_TURNOUT, FMS_TEXT, FUEHRUNG_TYPEN, HILFSFRIST_MS, ensureFuehrung, ensureStichworte, radioName, shortCallsign } from '../shared/catalog';
 import { aaoMitSchlagwort, findSchlagwort, schlagwortByNr } from '../shared/schlagworte';
 import { RoadGraph, dist, nearestTown, reverseGeocode } from '../shared/geo';
 import { mulberry32 } from '../shared/mapgen';
-import { computeProposal, coverage, freeUnitTimes, inUebergabe, uebergabeRest } from '../shared/dispatch';
+import { ausrueckSpanne, computeProposal, coverage, freeUnitTimes, inUebergabe, uebergabeRest } from '../shared/dispatch';
 import type { ProposalEntry } from '../shared/dispatch';
 import type { Action } from '../shared/protocol';
 import type {
@@ -158,6 +158,19 @@ interface Truth {
   reaErgebnis?: boolean;
   /** Nachgeforderter Notarzt oder RTW nicht alarmiert: ab dann prüft die Besatzung, ob sie selbst transportiert */
   selbstAb?: number;
+  /** Erstes Rettungsmittel (1. RTW): führt vorläufig, bis ELRD oder OrgL eintreffen */
+  fuehrtRtw?: string;
+  /** ELRD bzw. OrgL hat die Einsatzleitung Rettungsdienst übernommen */
+  elrdId?: string;
+  /** Nächste Lagemeldung des ELRD (Spielzeit) und wie viele er schon gegeben hat */
+  elrdNaechste?: number;
+  elrdMeldungen?: number;
+  /** Sichtungsergebnis gemeldet */
+  gesichtet?: boolean;
+  /** Abschlussmeldung des ELRD gegeben */
+  elrdAbschluss?: boolean;
+  /** Pluspunkte für die rechtzeitige Alarmierung des ELRD sind vergeben */
+  elrdGewertet?: boolean;
   /** Verstorbene Person: Rettungsdienst bleibt, bis die Polizei die Leichensache übernimmt */
   leichensache?: boolean;
   /** Seit wann der Notarzt bei der Leichensache vor Ort ist (Todesfeststellung) */
@@ -188,6 +201,13 @@ const KVB_SHARE = 0.06;
 const RTW_PHONE_SHARE = 0.3;
 /** Nachforderungen, auf die ein Transportfahrzeug notfalls verzichtet und den Patienten selbst transportiert */
 const SELBST_ERSETZBAR = ['NEF', 'RTW'];
+
+/** Sichtungskategorie für die Lagemeldung: I rot (Notarzt), II gelb (schwer verletzt), III grün (leicht) */
+function sichtungskategorie(p: { pzc: string; desc: string }): 1 | 2 | 3 {
+  if (p.pzc.endsWith('1') || /polytrauma|eingeklemmt|bewusstlos|reanimation|schädel-hirn/i.test(p.desc)) return 1;
+  if (/fraktur|trauma|verbrenn|intox|rauchgas|becken|thorax|wirbel|stark/i.test(p.desc)) return 2;
+  return 3;
+}
 /** Ein freies Fahrzeug, das länger als das braucht, gilt für den Selbsttransport als nicht verfügbar */
 const SELBST_MAX_ANFAHRT_S = 20 * 60;
 /** Nach so langer Zeit ohne Annahme meldet sich die Besatzung doch über Funk */
@@ -315,6 +335,7 @@ export class Game {
 
   constructor(scn: Scenario, opts: { seed?: number; events?: GameEvents; startDate?: Date } = {}) {
     this.scn = scn;
+    ensureFuehrung(scn);
     this.graph = new RoadGraph(scn);
     this.types = new Map(scn.vehicleTypes.map((t) => [t.id, t]));
     this.rng = mulberry32(opts.seed ?? Date.now() & 0xffffffff);
@@ -537,6 +558,11 @@ export class Game {
     if (!loc) return null;
     const sw = this.scn.stichworte.find((s) => s.code === tpl.stichwort);
     const needs = { ...(tpl.needs ?? sw?.aao ?? {}) };
+    // Führung (ELRD, SanEL, UG) laut AAO auch bei Lagen mit eigenem Kräftebedarf; nur, wenn es solche Fahrzeuge gibt
+    for (const k of FUEHRUNG_TYPEN) {
+      if (tpl.needs && sw?.aao[k] && k !== 'UGRETT') needs[k] ??= sw.aao[k];
+      if (needs[k] && !this.units.some((x) => this.typeOf(x)?.fills.includes(k))) delete needs[k];
+    }
     const name = `${this.pick(FIRST_NAMES)} ${this.pick(LAST_NAMES)}`;
     const age = tpl.age ?? [55, 89];
     const alter = Math.floor(this.rand(age[0], age[1] + 0.99));
@@ -1561,12 +1587,8 @@ export class Game {
       u.hint = `Alarm: ${inc.schlagwort ?? `${inc.stichwort} ${inc.label}`} – ${inc.address}${inc.note ? ' – ' + inc.note : ''}`;
       const career = this.station(u).career || this.typeOf(u)?.org === 'RD';
       const atStation = u.status === 2 || u.baseStatus === 2;
-      const air = this.typeOf(u)?.air;
-      u.timer = u.crewPlayerId
-        ? undefined
-        : s8
-          ? this.time + rest * 1000
-          : this.time + (atStation ? (air ? this.rand(AIR_TURNOUT - 30, AIR_TURNOUT + 30) : career ? this.rand(40, 90) : this.rand(180, 330)) : this.rand(5, 12)) * 1000;
+      const [von, bis] = ausrueckSpanne(this.typeOf(u), career, u.rufbereit);
+      u.timer = u.crewPlayerId ? undefined : s8 ? this.time + rest * 1000 : this.time + (atStation ? this.rand(von, bis) : this.rand(5, 12)) * 1000;
       inc.unitIds.push(u.id);
       alarmed.push(shortCallsign(u.callsign));
       this.radioMsg(this.scn.ilsName, u.callsign, `Alarmierung: ${inc.schlagwort ?? inc.stichwort} – ${inc.address}${inc.sondersignal === false ? ' – ohne Sondersignal' : ''}${inc.tmo ? ` – Einsatzgruppe ${this.tmoName(inc.tmo)}` : ''}`, 'system');
@@ -1576,6 +1598,7 @@ export class Game {
     }
     if (!alarmed.length) return 'Keine verfügbaren Fahrzeuge ausgewählt';
     this.log(inc, `Alarmiert (${player.name}): ${alarmed.join(', ')}`);
+    this.elrdWerten(inc);
     if (!inc.alarmedAt) {
       inc.alarmedAt = this.time;
       const call = inc.callId ? this.calls.find((c) => c.id === inc.callId) : undefined;
@@ -2532,6 +2555,7 @@ export class Game {
       }
     }
     this.log(inc, `${shortCallsign(u.callsign)} am Einsatzort`);
+    if (truth.reported) this.elrdUebernimmt(inc, truth, u);
     // Einsatzstelle schon abgearbeitet: Fahrzeug wird nicht mehr benötigt (außer für wartende Patienten)
     const patientWaiting = truth.patients.some((p) => !p.unitId && !p.done) && this.typeOf(u)?.transport;
     if (truth.workDone && !patientWaiting) {
@@ -2582,13 +2606,22 @@ export class Game {
     }
     truth.reported = true;
     const v = this.verlaufFor(truth);
+    // Führungslage (ELRD in der AAO): Bis ELRD oder OrgL da sind, führt das erste Rettungsmittel (1. RTW)
+    const fuehrung = this.fuehrungsTyp(u);
+    if (fuehrung === 'elrd' || fuehrung === 'orgl') {
+      truth.elrdId = u.id;
+      truth.elrdNaechste = this.time + this.rand(4, 6) * 60_000;
+    } else if (this.fuehrungslage(truth) && this.typeOf(u)?.fills.includes('RTW')) truth.fuehrtRtw = u.id;
     if (!v) {
       this.feststellung(inc, truth, u);
       return;
     }
+    const ersterRtw = truth.fuehrtRtw === u.id;
     if (u.crewPlayerId) u.hint = 'Erkundung läuft, die Lage vor Ort wird festgestellt …';
-    else if (v.erstmeldung) {
-      const text = v.erstmeldung;
+    else if (v.erstmeldung || ersterRtw) {
+      const text = ersterRtw
+        ? `Erstmeldung 1. RTW, Lage auf Sicht: ${v.erstmeldung ?? 'Einsatzort bestätigt, mehrere Betroffene.'} Wir übernehmen die vorläufige Einsatzleitung bis zum Eintreffen des ELRD.`
+        : v.erstmeldung!;
       this.after(this.rand(15, 30) * 1000, () => {
         if (u.incidentId === inc.id && u.task === 'onScene' && !truth.erkundet) this.requestSpeak(u, 'info', text);
       });
@@ -2693,6 +2726,107 @@ export class Game {
     truth.patients.push({ ...p, pzc: pzcFuer(p.desc, p.specialty, this.rand(18, 80), false), done: false });
   }
 
+  // ---------- Führung im Rettungsdienst: 1. RTW, ELRD, SanEL ----------
+
+  private fuehrungsTyp(u: UnitState) {
+    return this.typeOf(u)?.fuehrung;
+  }
+
+  /** Lage mit Einsatzleiter Rettungsdienst laut AAO (ab RD 3, MANV, größere Brände und THL) */
+  private fuehrungslage(truth: Truth): boolean {
+    return (truth.needs.ELRD ?? 0) > 0 || (truth.needs.ORGL ?? 0) > 0;
+  }
+
+  /** Wer an der Einsatzstelle für den Rettungsdienst mit der Leitstelle spricht: ELRD, sonst der führende 1. RTW */
+  private sprecher(inc: IncidentState, truth: Truth): UnitState | undefined {
+    for (const id of [truth.elrdId, truth.fuehrtRtw]) {
+      const u = id ? this.unit(id) : undefined;
+      if (u && u.incidentId === inc.id && u.task === 'onScene' && !u.crewPlayerId) return u;
+    }
+    return undefined;
+  }
+
+  /** ELRD oder OrgL trifft ein und übernimmt die Einsatzleitung Rettungsdienst vom 1. RTW */
+  private elrdUebernimmt(inc: IncidentState, truth: Truth, u: UnitState) {
+    const f = this.fuehrungsTyp(u);
+    if ((f !== 'elrd' && f !== 'orgl') || truth.elrdId) return;
+    truth.elrdId = u.id;
+    const vorher = truth.fuehrtRtw ? this.unit(truth.fuehrtRtw) : undefined;
+    truth.fuehrtRtw = undefined;
+    truth.elrdNaechste = this.time + this.rand(2, 4) * 60_000;
+    const text = `${this.typeOf(u)?.label ?? 'ELRD'} vor Ort, übernehmen die Einsatzleitung Rettungsdienst${vorher ? ` von ${shortCallsign(vorher.callsign)}` : ''}.`;
+    this.log(inc, `${shortCallsign(u.callsign)}: ${text}`);
+    if (u.crewPlayerId) return;
+    this.after(this.rand(15, 30) * 1000, () => {
+      if (u.incidentId === inc.id && u.task === 'onScene') this.requestSpeak(u, 'info', text);
+    });
+  }
+
+  /** Pluspunkte, wenn bei einer Führungslage der ELRD innerhalb von 5 Minuten nach Einsatzanlage alarmiert ist */
+  private elrdWerten(inc: IncidentState) {
+    const truth = this.incTruth.get(inc.id);
+    if (!truth || truth.elrdGewertet || !this.fuehrungslage(truth)) return;
+    const da = inc.unitIds.some((id) => {
+      const x = this.unit(id);
+      return x && ['elrd', 'orgl'].includes(this.fuehrungsTyp(x) ?? '');
+    });
+    if (!da) return;
+    truth.elrdGewertet = true;
+    if (this.time - inc.createdAt <= 5 * 60_000) this.addScore(5, `${inc.nr}: ELRD rechtzeitig alarmiert`);
+  }
+
+  /**
+   * Lagemeldungen des ELRD bei größeren Lagen (ab 3 Patienten oder mit SanEL): Sichtungsergebnis, dann
+   * alle 8 bis 12 Minuten versorgt, abtransportiert, an der Einsatzstelle, Bedarf und Nachforderungen.
+   */
+  private elrdLage(inc: IncidentState, truth: Truth) {
+    if (!truth.elrdId || truth.elrdAbschluss || truth.elrdNaechste === undefined || this.time < truth.elrdNaechste) return;
+    const e = this.unit(truth.elrdId);
+    if (!e || e.incidentId !== inc.id || e.task !== 'onScene' || e.crewPlayerId || !truth.erkundet) return;
+    const total = truth.patients.length;
+    if (total < 3 && !truth.needs.ORGL) return;
+    truth.elrdNaechste = this.time + this.rand(8, 12) * 60_000;
+    const n = (truth.elrdMeldungen = (truth.elrdMeldungen ?? 0) + 1);
+    const vorOrt = (typ: string) =>
+      inc.unitIds.some((id) => {
+        const x = this.unit(id);
+        return x && x.task === 'onScene' && this.typeOf(x)?.fills.includes(typ);
+      });
+    const teile: string[] = [];
+    // Sichtung: mit LNA schon bei der ersten Meldung, sonst bei der zweiten
+    if (!truth.gesichtet && (n >= 2 || vorOrt('LNA'))) {
+      truth.gesichtet = true;
+      const sk = [0, 0, 0];
+      for (const p of truth.patients) sk[sichtungskategorie(p) - 1]++;
+      const sichtung = `Sichtungsergebnis: ${sk[0]}x SK I rot, ${sk[1]}x SK II gelb, ${sk[2]}x SK III grün.`;
+      this.log(inc, `ELRD ${sichtung}`);
+      teile.push(sichtung);
+    }
+    const ab = truth.patients.filter((p) => p.unitId || p.done).length;
+    const anteil = truth.workDone ? 1 : Math.min(1, (truth.progress ?? 0) / Math.max(1, truth.workMs));
+    const versorgt = Math.max(ab, Math.floor(total * anteil));
+    const warten = total - ab;
+    teile.push(`${versorgt} von ${total} Patienten versorgt, ${ab} abtransportiert, ${warten} noch an der Einsatzstelle.`);
+    if (warten) {
+      const bedarf = new Map<string, number>();
+      for (const p of truth.patients) if (!p.unitId && !p.done) bedarf.set(p.specialty, (bedarf.get(p.specialty) ?? 0) + 1);
+      teile.push(`Klinikbedarf: ${[...bedarf].map(([k, v]) => `${v}x ${k}`).join(', ')}.`);
+    }
+    if (vorOrt('ORGL')) {
+      const bereit = inc.unitIds.filter((id) => {
+        const x = this.unit(id);
+        return x && x.task === 'onScene' && this.typeOf(x)?.transport && !x.hasPatient;
+      }).length;
+      teile.push(`Bereitstellungsraum eingerichtet, ${bereit} Transportmittel vor Ort ohne Patient.`);
+    }
+    const missing = this.missingNeeds(inc, truth, false);
+    if (missing.length) teile.push(`Wir fordern nach: ${missing.join(', ')}.`);
+    const text = `Lagemeldung ELRD: ${teile.join(' ')}`;
+    this.log(inc, text);
+    truth.lastRequest = this.time;
+    this.requestSpeak(e, missing.length ? 'nachforderung' : 'lage', text);
+  }
+
   private onSceneAi(inc: IncidentState) {
     return inc.unitIds.map((id) => this.unit(id)!).find((x) => x && x.task === 'onScene' && !x.crewPlayerId);
   }
@@ -2731,7 +2865,9 @@ export class Game {
             : pol || sagtSchon || truth.nachgefordert
               ? ''
               : ' Weitere Kräfte nicht erforderlich.') + this.bitteVerstaendigen(pol, kit);
-      this.requestSpeak(u, missing.length || pol || kit ? 'nachforderung' : 'lage', `Lagemeldung: ${truth.lage}${req}`, undefined, dringend(truth.lage, missing));
+      const wer = truth.fuehrtRtw === u.id ? ' 1. RTW' : truth.elrdId === u.id ? ' ELRD' : '';
+      const sichtung = wer && truth.patients.length >= 2 ? ' Vorsichtung läuft.' : '';
+      this.requestSpeak(u, missing.length || pol || kit ? 'nachforderung' : 'lage', `Lagemeldung${wer}: ${truth.lage}${sichtung}${req}`, undefined, dringend(truth.lage, missing));
       truth.lastRequest = this.time;
       // Nicht mehr benötigte Kräfte an der Einsatzstelle melden sich frei
       for (const x of ueber) {
@@ -2874,6 +3010,7 @@ export class Game {
   private progressIncident(inc: IncidentState, dt: number) {
     const truth = this.incTruth.get(inc.id);
     if (!truth || !inc.firstArrival) return;
+    this.elrdLage(inc, truth);
     if (truth.workDone) {
       this.assignPatients(inc, truth);
       return;
@@ -2902,16 +3039,19 @@ export class Game {
     if (!truth.reported || !truth.erkundet) return;
     const onScene = inc.unitIds.map((id) => this.unit(id)!).filter((u) => u && ['onScene', 'awaitHospital'].includes(u.task));
     if (!onScene.length) return;
-    // Arbeitsfortschritt: unvollständige Kräfte arbeiten langsamer
-    const total = Object.values(truth.needs).reduce((a, b) => a + b, 0);
-    const missingCount = Object.values(coverage(truth.needs, onScene, this.types)).reduce((a, b) => a + b, 0);
-    const rate = total ? Math.max(0.25, (total - missingCount) / total) : 1;
+    // Arbeitsfortschritt: unvollständige Kräfte arbeiten langsamer. Führungskräfte zählen hier nicht mit,
+    // ohne Einsatzleitung arbeiten die Kräfte bei größeren Lagen aber langsamer
+    const arbeit = Object.fromEntries(Object.entries(truth.needs).filter(([k]) => !FUEHRUNG_TYPEN.includes(k) || k === 'UGRETT'));
+    const total = Object.values(arbeit).reduce((a, b) => a + b, 0);
+    const missingCount = Object.values(coverage(arbeit, onScene, this.types)).reduce((a, b) => a + b, 0);
+    const ohneFuehrung = this.fuehrungslage(truth) && truth.patients.length >= 4 && !onScene.some((x) => ['elrd', 'orgl'].includes(this.fuehrungsTyp(x) ?? ''));
+    const rate = (total ? Math.max(0.25, (total - missingCount) / total) : 1) * (ohneFuehrung ? 0.85 : 1);
     if (missingCount) {
       // Erinnerung, wenn die Nachforderung nicht bedient wurde
       const missingAssigned = this.missingNeeds(inc, truth, false);
       if (missingAssigned.length && truth.lastRequest !== undefined && this.time - truth.lastRequest > 240_000) {
         truth.lastRequest = this.time;
-        const u = onScene.find((x) => x.task === 'onScene' && !x.crewPlayerId);
+        const u = this.sprecher(inc, truth) ?? onScene.find((x) => x.task === 'onScene' && !x.crewPlayerId);
         if (u) this.requestSpeak(u, 'nachforderung', `Wir warten weiterhin auf: ${missingAssigned.join(', ')}.`);
       }
     }
@@ -2976,7 +3116,13 @@ export class Game {
     const onScene = () => inc.unitIds.map((id) => this.unit(id)!).filter((u) => u && u.task === 'onScene');
     for (const p of truth.patients) {
       if (p.unitId || p.done) continue;
-      const carrier = onScene().find((u) => this.typeOf(u)?.transport && !u.hasPatient);
+      const frei = onScene().filter((u) => this.typeOf(u)?.transport && !u.hasPatient);
+      // Der 1. RTW führt und transportiert nicht selbst, solange andere Transportmittel da sind oder kommen
+      const anderer = inc.unitIds.some((id) => {
+        const x = this.unit(id);
+        return x && x.id !== truth.fuehrtRtw && this.typeOf(x)?.transport && !x.hasPatient && ['alarmed', 'toScene', 'onScene'].includes(x.task);
+      });
+      const carrier = frei.find((u) => u.id !== truth.fuehrtRtw) ?? (anderer ? undefined : frei[0]);
       if (!carrier) continue;
       p.unitId = carrier.id;
       carrier.hasPatient = true;
@@ -3008,7 +3154,14 @@ export class Game {
     const waiting = truth.patients.filter((p) => !p.unitId && !p.done).length;
     const remaining = onScene().filter((u) => !u.hasPatient);
     // Bei unversorgten Patienten bleibt ein Fahrzeug (bevorzugt Rettungsdienst) an der Einsatzstelle
-    const keep = waiting ? remaining.find((u) => this.typeOf(u)?.org === 'RD') ?? remaining[0] : undefined;
+    const keep = waiting ? remaining.find((u) => u.id === truth.elrdId) ?? remaining.find((u) => this.typeOf(u)?.org === 'RD') ?? remaining[0] : undefined;
+    // Letzter Patient abtransportiert: Abschlussmeldung des ELRD
+    const elrd = truth.elrdId ? remaining.find((u) => u.id === truth.elrdId && !u.crewPlayerId) : undefined;
+    if (!waiting && elrd && !truth.elrdAbschluss && truth.patients.length) {
+      truth.elrdAbschluss = true;
+      this.log(inc, 'ELRD: alle Patienten an Transportmittel übergeben');
+      this.requestSpeak(elrd, 'info', `Abschlussmeldung ELRD: Alle ${truth.patients.length} Patienten sind an Transportmittel übergeben, die Einsatzstelle Rettungsdienst wird aufgelöst.`);
+    }
     if (waiting && keep && !keep.crewPlayerId) {
       const transportComing = inc.unitIds.some((id) => {
         const u = this.unit(id);
@@ -3377,6 +3530,11 @@ export class Game {
       const plan = this.dienst.get(u.id);
       if (!plan && !this.units.some((o) => o !== u && o.callsign === u.callsign)) continue;
       let on = inDienst(plan, this.startDate, minute);
+      // Führungsdienste: außerhalb der Dienstzeit in Rufbereitschaft, bleiben alarmierbar
+      if (this.typeOf(u)?.rufbereitschaft) {
+        u.rufbereit = !on;
+        continue;
+      }
       const other = active.get(u.callsign);
       if (on && other && other !== u) on = false;
       if (on && !other) active.set(u.callsign, u);
