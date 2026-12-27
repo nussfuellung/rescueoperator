@@ -54,6 +54,8 @@ export interface Verlauf {
   rea?: 'rosc' | 'tot';
   /** Verstorbene Person: Polizei zur Leichensache und KIT für die Angehörigen */
   leichensache?: boolean;
+  /** Vor Ort festgestellt: Polizei erforderlich (z. B. aggressiver Patient) */
+  polizei?: boolean;
   /** Feststellung abhängig davon, ob ein Notarzt vor Ort ist (ersetzt lage bei der Lagemeldung) */
   notarztLage?: Record<NotarztStand, string>;
 }
@@ -70,7 +72,8 @@ export type PolizeiStand = 'vorOrt' | 'angefordert' | 'ohne';
 export function lageZumStand(v: Verlauf | undefined, lage: string, notarzt: NotarztStand, polizei: PolizeiStand): string {
   let out = v?.notarztLage?.[notarzt] ?? lage;
   if (notarzt === 'ohne') out = out.replace(/Transport mit Notarzt/g, 'Notarzt erforderlich, Transport in Notarztbegleitung');
-  if (polizei !== 'vorOrt')
+  if (polizei === 'vorOrt') out = out.replace(/, Polizei erforderlich\./g, ', Polizei vor Ort.');
+  else
     out = out
       .replace(/Polizei vor Ort/g, polizei === 'angefordert' ? 'Polizei wird erwartet' : 'Polizei erforderlich')
       .replace(/Polizei nimmt Anzeige auf/g, polizei === 'angefordert' ? 'Polizei zur Anzeigenaufnahme wird erwartet' : 'Polizei zur Anzeigenaufnahme erforderlich');
@@ -533,6 +536,59 @@ function rd(v: Verlauf, input: VerlaufInput, rng: Rng, nachfordern: (e: Record<s
       },
     );
   }
+  // Zweiter Patient: Angehöriger kollabiert bei Eintreffen ebenfalls
+  if (input.patients && input.where === 'wohnung')
+    ausgang.push({
+      w: 4,
+      apply: (x) => {
+        if (!nachfordern({ RTW: 1 })) return;
+        x.lage += ' Angehöriger bei Eintreffen ebenfalls kollabiert, zweiter Patient, weiterer RTW erforderlich.';
+        x.patients = [...(x.patients ?? []), { specialty: 'Innere Medizin', desc: 'Synkope, Angehöriger des Patienten' }];
+      },
+    });
+  // Patient ist nicht mehr da
+  if (sw === 'RD 1' && input.where === 'strasse')
+    ausgang.push({
+      w: 6,
+      apply: (x) => {
+        x.lage = 'Patient bei Eintreffen nicht mehr vor Ort, laut Zeugen selbstständig weitergegangen, Umgebung ohne Befund abgesucht.';
+        x.keinTransport = true;
+        x.workFactor = 0.4;
+      },
+    });
+  // Aggressiver Patient: Polizei nötig (bei Alkohol deutlich häufiger)
+  if (input.patients && (input.where === 'strasse' || input.where === 'wohnung') && !/^pol_|kind|child|kita|schule|baby|geburt|wehen/.test(id))
+    ausgang.push({
+      w: /hilflos|betrunken|alkohol|kumpel|disko|koelbl/.test(id) ? 14 : sw === 'RD 1' ? 2 : 0,
+      apply: (x) => {
+        x.lage += ' Patient alkoholisiert und aggressiv gegenüber der Besatzung, Polizei erforderlich.';
+        x.polizei = true;
+        x.workFactor = 1.3;
+      },
+    });
+  // Hausarzt schon vor Ort
+  if (sw === 'RD 2' && input.needs.NEF && input.where === 'wohnung' && !/cpr|stroke|chest|breath|child|kind/.test(id))
+    ausgang.push({
+      w: 6,
+      apply: (x) => {
+        const lage = x.lage;
+        x.lage += ' Hausarzt war bereits vor Ort und hat die Erstversorgung übernommen, Notarzt nicht erforderlich.';
+        x.notarztLage = {
+          vorOrt: `${lage} Hausarzt war bereits vor Ort, Transport ohne Notarztbegleitung.`,
+          unterwegs: `${lage} Hausarzt war bereits vor Ort, Notarzt nicht erforderlich, NEF kann abbestellt werden.`,
+          ohne: x.lage,
+        };
+        delete x.needs.NEF;
+      },
+    });
+  // Abgelegener Einsatzort: Rettungshubschrauber zum Transport
+  if (sw === 'RD 2' && input.patients && input.where === 'ausserorts' && !input.needs.RTH)
+    ausgang.push({
+      w: 15,
+      apply: (x) => {
+        if (nachfordern({ RTH: 1 })) x.lage += ' Patient schwer verletzt, bodengebundener Transport zu lang, RTH zum Transport erforderlich.';
+      },
+    });
   if (input.patients && input.where === 'wohnung')
     ausgang.push({
       w: 7,
@@ -548,5 +604,11 @@ function rd(v: Verlauf, input: VerlaufInput, rng: Rng, nachfordern: (e: Record<s
       text: 'Zustand des Patienten verschlechtert sich, Patient zunehmend kreislaufinstabil, Notarzt erforderlich.',
       needs: { NEF: 1 },
       workFactor: 1.2,
+    };
+  else if (sw === 'RD 2' && input.patients && !v.keinTransport && rng() < 0.06)
+    v.entwicklung = {
+      at: 0.3 + rng() * 0.3,
+      text: 'Patient trübt während der Versorgung ein, Atemwegssicherung erforderlich, Versorgung vor Ort dauert länger.',
+      workFactor: 1.4,
     };
 }

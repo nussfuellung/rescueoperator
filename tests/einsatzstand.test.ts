@@ -136,7 +136,9 @@ describe('Lagemeldungen nach dem Stand an der Einsatzstelle', () => {
     run(game, 40 * 60_000, () => !!inc.lage);
     const rtw = game.units.find((u) => u.incidentId === inc.id)!;
     expect(game.radioReply(rtw, 'Ist die Polizei bei euch?')).toMatch(/keine Polizei vor Ort, wird auch nicht benötigt/);
-    expect(game.radioReply(rtw, 'Wie viele Patienten habt ihr?')).toMatch(/Ein Patient/);
+    // Vor Ort kann ein zweiter Patient dazukommen: die Antwort richtet sich nach dem tatsächlichen Stand
+    const n = intern(game).incTruth.get(inc.id)!.patients.length;
+    expect(game.radioReply(rtw, 'Wie viele Patienten habt ihr?')).toMatch(n === 1 ? /Ein Patient/ : new RegExp(`${n} Patienten`));
     expect(game.radioReply(rtw, 'Ist die Feuerwehr vor Ort?')).toMatch(/keine Feuerwehr/);
   });
 });

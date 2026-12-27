@@ -6,6 +6,7 @@ import { VERLEGUNG_VORLAGEN } from './vorlagen-verlegung';
 import { TERMIN_VORLAGEN } from './vorlagen-termin';
 import { POLIZEI_VORLAGEN } from './vorlagen-polizei';
 import { STIMMUNG_VORLAGEN } from './vorlagen-stimmung';
+import { ZEIT_VORLAGEN } from './vorlagen-lebendig';
 
 /** klinik: Abholung in einem Krankenhaus (Verlegung, Entlassung) */
 export type LocationKind = 'wohnung' | 'strasse' | 'ausserorts' | 'objekt' | 'autobahn' | 'klinik' | 'keine';
@@ -1118,6 +1119,7 @@ export const TEMPLATES: IncidentTemplate[] = [
   ...TERMIN_VORLAGEN,
   ...POLIZEI_VORLAGEN,
   ...STIMMUNG_VORLAGEN,
+  ...ZEIT_VORLAGEN,
 ];
 
 /** Meldebilder, mit denen die KVB (116117) einen Einsatz an die ILS übergibt */
