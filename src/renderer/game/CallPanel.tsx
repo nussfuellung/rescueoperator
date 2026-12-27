@@ -8,7 +8,7 @@ import { aaoMitSchlagwort, findSchlagwort, formatSchlagwort, schlagwortByNr, sea
 import { SchlagwortSelect } from './SchlagwortSelect';
 import { HospitalSelect, VoranmeldenButton } from './Ivena';
 import { ZubuchenDialog } from './ZubuchenDialog';
-import { S8Tag } from './S8Tag';
+import { RueckfallTag, S8Tag } from './S8Tag';
 import { decodePzc, pzcText, zielFach } from '../../../shared/pzc';
 import type { CallState, IncidentState, QuestionId, Vec } from '../../../shared/types';
 import { conn } from '../net';
@@ -839,7 +839,7 @@ function IncidentForm({ ctx, call, onDone }: { ctx: GameCtx; call?: CallState; o
                       }}
                     />
                     <span className="cs">
-                      {u.callsign} {p.s8 && <S8Tag />}
+                      {u.callsign} {p.s8 && <S8Tag />} {p.rueckfall && <RueckfallTag />}
                     </span>
                     <span className="eta">{formatDuration(p.seconds * 1000)}</span>
                   </label>

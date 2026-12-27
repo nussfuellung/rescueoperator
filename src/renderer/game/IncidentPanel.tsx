@@ -9,7 +9,7 @@ import { conn } from '../net';
 import { confirmHier } from '../Popout';
 import type { GameCtx } from './GameScreen';
 import { TerminListe, TerminZeile, istGeplant } from './TerminListe';
-import { S8Tag } from './S8Tag';
+import { RueckfallTag, S8Tag } from './S8Tag';
 import { Einsatzarchiv } from './Einsatzarchiv';
 
 const HIDE_DONE_KEY = 'lst.hideDoneAfter';
@@ -394,6 +394,7 @@ function IncidentDetail({ ctx, inc }: { ctx: GameCtx; inc: IncidentState }) {
                   <span className="cs">{u.callsign}</span>
                   <span className="muted small">{types.get(u.type)?.label}</span>
                   {s8 && <S8Tag />}
+                  {prop?.rueckfall && <RueckfallTag />}
                   <span className="eta">{isFinite(seconds) ? formatDuration(seconds * 1000) : '–'}</span>
                 </label>
               );

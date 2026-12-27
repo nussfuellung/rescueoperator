@@ -6,3 +6,12 @@ export function S8Tag() {
     </span>
   );
 }
+
+/** UG Rett als Rückfallebene: kein Regel-RTW innerhalb der Hilfsfrist */
+export function RueckfallTag() {
+  return (
+    <span className="s8-tag" title="Rückfallebene: Kein Regel-RTW kann innerhalb der Hilfsfrist von 12 Minuten eintreffen, die UG Rett ist früher da.">
+      kein Regel-RTW in Hilfsfrist
+    </span>
+  );
+}

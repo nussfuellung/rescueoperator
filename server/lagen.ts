@@ -656,7 +656,7 @@ export const GSL_TEMPLATES: LageTemplate[] = [
       wieviele: ['Das ist ein voller Reisebus, sicher vierzig Leute! Viele Verletzte!'],
       gefahr: ['Die Autos fahren noch vorbei, und es riecht nach Diesel!'],
     },
-    lage: 'Reisebus auf der Seite, 42 Betroffene, 10 Verletzte, davon 4 schwer, 2 eingeklemmt. Patientenablage eingerichtet, Sichtung läuft. Nachalarmierung ÖEL und UG-SanEL empfohlen.',
+    lage: 'Reisebus auf der Seite, 42 Betroffene, 10 Verletzte, davon 4 schwer, 2 eingeklemmt. Patientenablage eingerichtet, Sichtung läuft.',
     workMin: [90, 130],
   },
   {
@@ -690,7 +690,7 @@ export const GSL_TEMPLATES: LageTemplate[] = [
       wieviele: ['Keine Ahnung, sicher fünf, sechs Verletzte, wahrscheinlich mehr!'],
       gefahr: ['Die nachfolgenden Autos sehen die Unfallstelle nicht!'],
     },
-    lage: 'Massenkarambolage, ca. 20 Fahrzeuge, 6 Verletzte, eine Person eingeklemmt, Autobahn voll gesperrt. Abschnittsbildung, Nachalarmierung UG-SanEL empfohlen.',
+    lage: 'Massenkarambolage, ca. 20 Fahrzeuge, 6 Verletzte, eine Person eingeklemmt, Autobahn voll gesperrt. Abschnittsbildung.',
     workMin: [80, 120],
   },
   {
@@ -872,7 +872,7 @@ export const GSL_TEMPLATES: LageTemplate[] = [
       wieviele: ['Auf der Tribüne waren über hundert Leute, sicher zehn, fünfzehn Verletzte!'],
       gefahr: ['Der Rest der Tribüne wackelt noch!'],
     },
-    lage: 'Tribüneneinsturz, ca. 120 Betroffene, 10 Verletzte, davon 3 schwer, Patientenablage eingerichtet, Sichtung, Restkonstruktion gesichert. Nachalarmierung ÖEL und UG-SanEL empfohlen.',
+    lage: 'Tribüneneinsturz, ca. 120 Betroffene, 10 Verletzte, davon 3 schwer, Patientenablage eingerichtet, Sichtung, Restkonstruktion gesichert.',
     workMin: [80, 120],
   },
 ];
