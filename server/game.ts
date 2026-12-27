@@ -51,6 +51,7 @@ import {
   YES_NO,
   classifyAll,
   fallbackAnswers,
+  vorerkrankungFuer,
   ADDRESS_NOT_YET_SAID,
   ERNEUT_NACHFRAGE,
   ERNEUT_NIEMAND,
@@ -63,6 +64,7 @@ import {
   isYesNoQuestion,
   questionText,
   type CallerFacts,
+  type CallerRole,
   type IncidentTemplate,
 } from './callgen';
 import { WEITERVERLEGUNG } from './vorlagen-verlegung';
@@ -519,14 +521,16 @@ export class Game {
     const name = `${this.pick(FIRST_NAMES)} ${this.pick(LAST_NAMES)}`;
     const age = tpl.age ?? [55, 89];
     const alter = Math.floor(this.rand(age[0], age[1] + 0.99));
+    const role: CallerRole = tpl.role ?? (tpl.where === 'objekt' ? 'personal' : tpl.patients?.length ? 'angehoerig' : 'passant');
     const facts: CallerFacts = {
       name,
       nachname: name.split(' ')[1],
       alter,
       sex: tpl.sex ?? (this.rng() < 0.5 ? 'm' : 'w'),
-      role: tpl.role ?? (tpl.where === 'objekt' ? 'personal' : tpl.patients?.length ? 'angehoerig' : 'passant'),
+      role,
       floor: this.pick(FLOORS),
       minutes: Math.round(this.rand(5, 40)),
+      // wird erst bei der ersten Nachfrage passend zum Alter ausgewürfelt und bleibt dann gleich
       vorerkrankung: '',
     };
     // Die Streife vor Ort nennt den Einsatzort genau, ohne Zögern
@@ -1304,10 +1308,12 @@ export class Game {
       // Rückbestätigung, obwohl der Anrufer noch gar keinen Ort genannt hat: dann nennt er ihn jetzt
       const unbestaetigt = qq === 'ortbestaetigen' && !truth.fake && !truth.whereSaid && !truth.tpl.answers.ortbestaetigen;
       if ((qq === 'wo' || unbestaetigt) && !truth.fake) truth.whereSaid = true;
+      if (qq === 'vorerkrankung' && truth.facts && !truth.facts.vorerkrankung)
+        truth.facts.vorerkrankung = vorerkrankungFuer(truth.facts.alter, truth.facts.role, (a) => this.pick(a)) ?? '';
       const pool = unbestaetigt
         ? ADDRESS_NOT_YET_SAID
         : truth.tpl.answers[qq] ??
-          (truth.fake && truth.tpl.answers.was ? truth.tpl.answers.was : fallbackAnswers(qq, truth.tpl, truth.facts?.role ?? 'angehoerig'));
+          (truth.fake && truth.tpl.answers.was ? truth.tpl.answers.was : fallbackAnswers(qq, truth.tpl, truth.facts?.role ?? 'angehoerig', truth.facts));
       const erneut = this.erneut.get(call.id)?.art;
       const schlechter = typeof erneut === 'number' && ['zustand', 'bewusstsein', 'atmung'].includes(qq) ? ERNEUT_VERSCHLECHTERUNG[erneut].zustand : undefined;
       let text = this.fill(schlechter ?? this.pick(pool), truth, call.phone);
