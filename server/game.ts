@@ -3,7 +3,7 @@ import { AIR_SPEED, AIR_TURNOUT, FMS_TEXT, HILFSFRIST_MS, ensureStichworte, radi
 import { aaoMitSchlagwort, findSchlagwort, schlagwortByNr } from '../shared/schlagworte';
 import { RoadGraph, dist, nearestTown, reverseGeocode } from '../shared/geo';
 import { mulberry32 } from '../shared/mapgen';
-import { computeProposal, coverage, inUebergabe, uebergabeRest } from '../shared/dispatch';
+import { computeProposal, coverage, freeUnitTimes, inUebergabe, uebergabeRest } from '../shared/dispatch';
 import type { ProposalEntry } from '../shared/dispatch';
 import type { Action } from '../shared/protocol';
 import type {
@@ -156,6 +156,8 @@ interface Truth {
   reaSeit?: number;
   reaDauer?: number;
   reaErgebnis?: boolean;
+  /** Nachgeforderter Notarzt oder RTW nicht alarmiert: ab dann prüft die Besatzung, ob sie selbst transportiert */
+  selbstAb?: number;
   /** Verstorbene Person: Rettungsdienst bleibt, bis die Polizei die Leichensache übernimmt */
   leichensache?: boolean;
   /** Seit wann der Notarzt bei der Leichensache vor Ort ist (Todesfeststellung) */
@@ -184,6 +186,10 @@ const MISSED_AFTER_MS = 90_000;
 const KVB_SHARE = 0.06;
 /** Anteil der Patientenanmeldungen, die eine Besatzung per Telefon statt über Funk macht */
 const RTW_PHONE_SHARE = 0.3;
+/** Nachforderungen, auf die ein Transportfahrzeug notfalls verzichtet und den Patienten selbst transportiert */
+const SELBST_ERSETZBAR = ['NEF', 'RTW'];
+/** Ein freies Fahrzeug, das länger als das braucht, gilt für den Selbsttransport als nicht verfügbar */
+const SELBST_MAX_ANFAHRT_S = 20 * 60;
 /** Nach so langer Zeit ohne Annahme meldet sich die Besatzung doch über Funk */
 const RTW_PHONE_GIVEUP_MS = 75_000;
 const SPEAK_PENALTY_MS = 180_000;
@@ -2909,6 +2915,7 @@ export class Game {
         if (u) this.requestSpeak(u, 'nachforderung', `Wir warten weiterhin auf: ${missingAssigned.join(', ')}.`);
       }
     }
+    if (missingCount && this.selbstTransport(inc, truth, onScene)) return;
     if (this.reanimationLaeuft(inc, truth, onScene)) return;
     if (truth.progress === undefined) {
       truth.progress = 0;
@@ -2924,6 +2931,44 @@ export class Game {
     truth.workDone = true;
     this.log(inc, 'Maßnahmen abgeschlossen');
     this.assignPatients(inc, truth);
+  }
+
+  /**
+   * Ist ein nachgeforderter Notarzt oder RTW nicht alarmiert und in absehbarer Zeit auch keiner frei, wartet die
+   * Besatzung nicht endlos: Ein Transportfahrzeug an der Einsatzstelle bringt den Patienten selbst in die Klinik.
+   * true, wenn die Lage sich dadurch geändert hat (der Fortschritt wird im nächsten Tick neu berechnet).
+   */
+  private selbstTransport(inc: IncidentState, truth: Truth, onScene: UnitState[]): boolean {
+    const offen = coverage(truth.needs, inc.unitIds.map((id) => this.unit(id)!).filter(Boolean), this.types);
+    const rd = Object.keys(offen).filter((k) => SELBST_ERSETZBAR.includes(k));
+    const carrier = onScene.find((u) => u.task === 'onScene' && !u.crewPlayerId && !u.hasPatient && this.typeOf(u)?.transport);
+    if (!rd.length || !carrier || !truth.patients.some((p) => !p.unitId && !p.done)) {
+      truth.selbstAb = undefined;
+      return false;
+    }
+    truth.selbstAb ??= this.time + this.rand(4, 6) * 60_000;
+    if (this.time < truth.selbstAb) return false;
+    // Gibt es doch einen freien Notarzt bzw. RTW in der Nähe, wartet die Besatzung weiter auf die Alarmierung
+    const frei = freeUnitTimes(this.scn, this.graph, this.units, inc, this.time).filter((x) => x.seconds <= SELBST_MAX_ANFAHRT_S);
+    const fehlt = rd.filter((k) => !frei.some((x) => this.typeOf(x.u)?.fills.includes(k)));
+    if (!fehlt.length) {
+      truth.selbstAb = this.time + 60_000;
+      return false;
+    }
+    truth.selbstAb = undefined;
+    for (const k of fehlt) truth.needs[k] = Math.max(0, (truth.needs[k] ?? 0) - offen[k]);
+    const ohneArzt = fehlt.includes('NEF');
+    const ohneRtw = fehlt.includes('RTW');
+    const wer = [ohneArzt ? 'Notarzt' : '', ohneRtw ? 'RTW' : ''].filter(Boolean).join(' und kein ');
+    const text = ohneArzt
+      ? `Kein ${wer} verfügbar, wir transportieren den Patienten ohne Notarzt selbst in die Klinik.`
+      : `Kein ${wer} verfügbar, wir transportieren den Patienten selbst mit dem ${this.typeOf(carrier)?.label ?? carrier.type}.`;
+    this.log(inc, `${shortCallsign(carrier.callsign)}: ${text}`);
+    // Die restliche Versorgung hätte der Notarzt bzw. RTW übernommen; jetzt wird der Patient nur noch transportfertig gemacht
+    if (truth.progress !== undefined && !truth.verlauf?.rea) truth.workMs = Math.min(truth.workMs, truth.progress + this.rand(2, 5) * 60_000);
+    truth.lastRequest = this.time;
+    this.requestSpeak(carrier, 'info', text);
+    return true;
   }
 
   /** Verteilt Patienten auf Transportfahrzeuge und entlässt nicht mehr benötigte Kräfte */

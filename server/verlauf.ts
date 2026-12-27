@@ -483,7 +483,9 @@ function reanimation(v: Verlauf, input: VerlaufInput, rng: Rng, nachfordern: (e:
 /** Ausgang der Reanimation nach so vielen Minuten; notarzt: ob ein Notarzt die Reanimation geleitet hat */
 export function reaAusgang(rea: 'rosc' | 'tot', minuten: number, notarzt = true): string {
   if (rea === 'rosc')
-    return `ROSC nach ${minuten} Minuten Reanimation, Patient intubiert und beatmet, Transport unter Notarztbegleitung ins Herzkatheterlabor, Voranmeldung Schockraum erbeten.`;
+    return notarzt
+      ? `ROSC nach ${minuten} Minuten Reanimation, Patient intubiert und beatmet, Transport unter Notarztbegleitung ins Herzkatheterlabor, Voranmeldung Schockraum erbeten.`
+      : `ROSC nach ${minuten} Minuten Reanimation, kein Notarzt verfügbar, Transport ohne Notarzt ins Herzkatheterlabor, Voranmeldung Schockraum erbeten.`;
   return `Reanimation nach ${minuten} Minuten ohne ROSC ${notarzt ? 'durch den Notarzt' : 'nach Rücksprache mit dem Telenotarzt'} abgebrochen, Patient verstorben. Leichensache, Polizei und KIT erforderlich.`;
 }
 
