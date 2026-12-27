@@ -2,6 +2,7 @@
 import type { Season } from '../shared/jahreszeit';
 import type { DwdMeldung, WetterArt } from '../shared/types';
 import { TEMPLATES, type IncidentTemplate } from './callgen';
+import { SONDER_VORLAGEN } from './vorlagen-lebendig';
 
 export interface LageTemplate extends IncidentTemplate {
   /** Kommt nur in diesen Jahreszeiten vor */
@@ -877,7 +878,7 @@ export const GSL_TEMPLATES: LageTemplate[] = [
 ];
 
 /** Alle Vorlagen nach Kennung (für feste Notrufe in Tests und KVB-Übergaben) */
-export const ALLE_VORLAGEN: LageTemplate[] = [...TEMPLATES, ...SAISON_TEMPLATES, ...UNWETTER_TEMPLATES, ...GSL_TEMPLATES];
+export const ALLE_VORLAGEN: LageTemplate[] = [...TEMPLATES, ...SAISON_TEMPLATES, ...UNWETTER_TEMPLATES, ...GSL_TEMPLATES, ...SONDER_VORLAGEN];
 
 /** Unwettereinsätze inkl. passender alltäglicher Vorlagen für die gegebene Wetterlage */
 export function wetterVorlagen(art: WetterArt): LageTemplate[] {

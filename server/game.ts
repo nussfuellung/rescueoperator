@@ -87,6 +87,28 @@ import {
   type WetterLage,
 } from './lagen';
 import { lageZumStand, reaAusgang, rollVerlauf, type NotarztStand, type Verlauf } from './verlauf';
+import {
+  ABBRUCH_RUECKRUF,
+  DEFEKT_TEXTE,
+  HALT_TEXTE,
+  STAMM_ABSTAND_MS,
+  STAMM_ANTEIL,
+  STAMM_PERSONEN,
+  eigenheitAntwort,
+  eigenheitEroeffnung,
+  eigenheitNachfrage,
+  kindEroeffnung,
+  mehrfachmeldung,
+  rollEigenheit,
+  rollZugang,
+  stammVorlage,
+  ungenauerOrt,
+  zeitFaktor,
+  type Eigenheit,
+  type Zugang,
+  type ZugangArt,
+} from './lebendig';
+import { VARIANTEN } from './vorlagen-lebendig';
 
 interface PatientTruth {
   specialty: string;
@@ -189,6 +211,18 @@ interface Truth {
   bezug?: { art: 'absage' | 'verschieben'; neu?: number };
   /** Terminfahrt wurde vom Anrufer abgesagt bzw. verschoben; umgesetzt = Disponent hat es eingetragen */
   aenderung?: { art: 'absage' | 'verschieben'; neu?: number; umgesetzt?: boolean };
+  /** Wie der Anrufer spricht (redselig, schwerhörig, wenig Deutsch, Kind) */
+  eigenheit?: Eigenheit;
+  /** Besonderheit beim Zugang zur Wohnung (Hund, Klingel, Hinterhof, verschlossene Tür) */
+  zugang?: Zugang;
+  /** Zugangshinweis wurde bei Eintreffen schon ausgewertet */
+  zugangGeprueft?: boolean;
+  /** Stammanrufer: Kennung der Person */
+  stamm?: string;
+  /** Feste Rufnummer (Stammanrufer, Folgeeinsatz vom selben Anschluss) */
+  festePhone?: string;
+  /** Folgeeinsatz zu einem abgeschlossenen Einsatz (löst selbst keinen weiteren aus) */
+  folge?: boolean;
 }
 
 /** Erneuter Anruf zu einem bestehenden Einsatz: Anlass (Verschlechterung = Index in ERNEUT_VERSCHLECHTERUNG) */
@@ -332,6 +366,15 @@ export class Game {
   private fremdStations = new Map<string, Station>();
   /** Standorte aller Nachbarfahrzeuge, grenzen den eigenen Bereich ab */
   private nachbarBasen: Vec[] = [];
+  /** Fahrzeuge, die auf der Anfahrt aufgehalten werden (Bahnübergang, Stau), bis zu dieser Spielzeit */
+  private halt = new Map<string, number>();
+  /** Fahrzeuge mit technischem Defekt (Status 6, bis zur Reparatur) */
+  private defekt = new Set<string>();
+  /** Stammanrufer: fester Ort und Anschluss, Zahl der Anrufe in dieser Schicht */
+  private stamm = new Map<string, { pos: Vec; address: string; spokenWhere: string; phone: string; anrufe: number; last: number }>();
+  /** Anrufe, deren Verbindung abgebrochen ist (keine Wertung), und Rückrufe danach */
+  private abgebrochen = new Set<string>();
+  private nachAbbruch = new Set<string>();
 
   constructor(scn: Scenario, opts: { seed?: number; events?: GameEvents; startDate?: Date } = {}) {
     this.scn = scn;
@@ -645,7 +688,14 @@ export class Game {
    * Gezielt erzeugte Anrufe (templateId) bleiben ohne Zufall bei Panik und erneutem Anruf,
    * damit sie berechenbar sind; opts schaltet beides gezielt ein.
    */
-  spawnCall(templateId?: string, opts: { panik?: number; erneut?: boolean } = {}): CallState | null {
+  spawnCall(
+    templateId?: string,
+    opts: { panik?: number; erneut?: boolean; eigenheit?: Eigenheit; zugang?: ZugangArt; mehrfach?: boolean } = {},
+  ): CallState | null {
+    if (!templateId && this.started && this.rng() < STAMM_ANTEIL) {
+      const stamm = this.stammAnruf();
+      if (stamm) return stamm;
+    }
     const tpl = templateId
       ? ALLE_VORLAGEN.find((t) => t.id === templateId)
       : this.weightedTemplate();
@@ -654,6 +704,86 @@ export class Game {
     if (!truth) return null;
     truth.panik = opts.panik ?? (templateId ? undefined : this.rollPanik(truth));
     truth.erneut = opts.erneut ? 'immer' : templateId ? undefined : 'zufall';
+    // Eigenheiten des Anrufers und Zugangsdetails nur bei zufälligen Notrufen (oder gezielt in Tests)
+    if (!templateId || opts.eigenheit) truth.eigenheit = opts.eigenheit ?? this.rollEigenheitFuer(truth);
+    if (!templateId || opts.zugang) this.zugangFestlegen(truth, opts.zugang);
+    const call = this.ring(truth);
+    if (!templateId || opts.mehrfach) this.mehrfachmeldungen(tpl, truth, !!opts.mehrfach);
+    return call;
+  }
+
+  private rollEigenheitFuer(truth: Truth): Eigenheit | undefined {
+    const ohne =
+      truth.fake || !!truth.streife || truth.termin !== undefined || truth.stichwort.startsWith('RD KTP') || !!truth.tpl.stimmung || (truth.panik ?? 0) > 0;
+    return rollEigenheit(this.rng, { tplId: truth.tpl.id, role: truth.facts?.role, alter: truth.alter, ohne });
+  }
+
+  /** Zugang zur Wohnung: Hund, anderer Name an der Klingel, Hinterhof oder verschlossene Tür (dann Feuerwehr nötig) */
+  private zugangFestlegen(truth: Truth, art?: ZugangArt) {
+    if (truth.fake) return;
+    const k = { where: truth.tpl.where, role: truth.facts?.role, stichwort: truth.stichwort, nachname: truth.facts?.nachname ?? '' };
+    const z = rollZugang(this.rng, k, art);
+    if (!z) return;
+    truth.zugang = z;
+    if (z.fw) {
+      const fw = ['HLF', 'LF', 'TSF', 'MLF'].find((t) => this.units.some((u) => this.typeOf(u)?.fills.includes(t)));
+      if (fw) truth.needs[fw] = Math.max(1, truth.needs[fw] ?? 0);
+      if (z.lage) truth.lage = `${z.lage} ${truth.lage}`;
+    }
+  }
+
+  /** Weitere Anrufer melden denselben Brand bzw. Unfall, meist mit ungenauerer Ortsangabe */
+  private mehrfachmeldungen(tpl: IncidentTemplate, main: Truth, sicher: boolean) {
+    if (main.fake || main.streife) return;
+    const weitere = mehrfachmeldung(sicher ? () => 0 : this.rng, tpl);
+    if (!weitere) return;
+    let at = 0;
+    for (const opening of weitere) {
+      at += this.rand(40, 150) * 1000;
+      this.after(at, () => {
+        const offen = main.incidentId ? this.incident(main.incidentId) : undefined;
+        if (offen && (offen.status === 'abgeschlossen' || offen.firstArrival)) return;
+        const dup = this.buildTruth({ ...tpl, opening: [opening], role: 'passant' });
+        if (!dup) return;
+        const spokenWhere = ungenauerOrt(this.rng, main.address, main.spokenWhere);
+        this.ring({ ...dup, pos: main.pos, address: main.address, spokenWhere, objekt: main.objekt, main });
+      });
+    }
+  }
+
+  /** Anruf eines Stammanrufers: gleiche Person, gleicher Ort und (bei Festnetz) gleiche Nummer in jeder Schicht */
+  stammAnruf(personId?: string, tplId?: string): CallState | null {
+    const frei = STAMM_PERSONEN.filter((p) => (personId ? p.id === personId : (this.time - (this.stamm.get(p.id)?.last ?? -Infinity)) >= STAMM_ABSTAND_MS));
+    if (!frei.length) return null;
+    const p = this.pick(frei);
+    const tpl = ALLE_VORLAGEN.find((t) => t.id === (tplId ?? stammVorlage(this.rng, p)));
+    if (!tpl) return null;
+    let st = this.stamm.get(p.id);
+    if (!st) {
+      const loc = this.randomLocation({ ...tpl, where: tpl.where === 'strasse' ? 'strasse' : 'wohnung' });
+      if (!loc) return null;
+      const phone = `0${Math.floor(this.rand(8000, 9999))} ${Math.floor(this.rand(1000, 99999))}`;
+      st = { pos: loc.pos, address: loc.address, spokenWhere: loc.spoken, phone, anrufe: 0, last: this.time };
+      this.stamm.set(p.id, st);
+    }
+    const truth = this.buildTruth(tpl);
+    if (!truth) return null;
+    truth.pos = st.pos;
+    truth.address = st.address;
+    truth.spokenWhere = st.spokenWhere;
+    truth.stamm = p.id;
+    truth.panik = 0;
+    truth.erneut = 'zufall';
+    if (p.festnetz) {
+      truth.name = `${p.vorname} ${p.nachname}`;
+      truth.festePhone = st.phone;
+      if (truth.facts) {
+        truth.facts.name = truth.name;
+        truth.facts.nachname = p.nachname;
+      }
+    }
+    st.anrufe++;
+    st.last = this.time;
     return this.ring(truth);
   }
 
@@ -706,6 +836,7 @@ export class Game {
     const season = this.season();
     const hour = Math.floor((((this.gameMinute() % 1440) + 1440) % 1440) / 60);
     const night = hour >= 20 || hour < 6;
+    const wochentag = this.wochentag();
     // Während eines Unwetters ist ein Großteil der Notrufe wetterbedingt
     const lage = this.wetterAktiv();
     const wetterPool = lage && this.rng() < wetterAnteil(lage.art, lage.stufe) ? wetterVorlagen(lage.art) : [];
@@ -719,7 +850,11 @@ export class Game {
     // Kürzlich gespielte Vorlagen seltener, damit sich Einsätze nicht ständig wiederholen
     const w = (t: IncidentTemplate) => {
       // Jahreszeit; Krankentransporte fahren fast nur tagsüber
-      const base = t.weight * (wetterPool.length ? 1 : SAISON_FAKTOR[t.id]?.[season] ?? 1) * (night && t.stichwort === 'RD KTP' ? 0.1 : 1);
+      const base =
+        t.weight *
+        (wetterPool.length ? 1 : SAISON_FAKTOR[t.id]?.[season] ?? 1) *
+        (night && t.stichwort === 'RD KTP' ? 0.1 : 1) *
+        zeitFaktor(t.id, hour, wochentag);
       const i = this.recentTpl.lastIndexOf(t.id);
       if (i < 0) return base;
       const age = this.recentTpl.length - i;
@@ -761,10 +896,13 @@ export class Game {
     // Krankentransporte bestellt man über die 19222, meist vom Festnetz der Einrichtung; AML gibt es nur beim Notruf
     const ktp = truth.stichwort.startsWith('RD KTP');
     // Heute kommen die meisten Notrufe vom Handy; moderne Smartphones senden fast immer eine AML-Ortung
-    const mobile = this.rng() < (ktp ? (truth.tpl.where === 'wohnung' ? 0.4 : 0.1) : 0.8);
-    const phone = mobile
-      ? `0${this.pick(['151', '160', '170', '176'])} ${Math.floor(this.rand(1e6, 9e6))}`
-      : `0${Math.floor(this.rand(8000, 9999))} ${Math.floor(this.rand(1000, 99999))}`;
+    const fest = truth.festePhone;
+    const mobile = fest ? /^01/.test(fest) : this.rng() < (ktp ? (truth.tpl.where === 'wohnung' ? 0.4 : 0.1) : 0.8);
+    const phone =
+      fest ??
+      (mobile
+        ? `0${this.pick(['151', '160', '170', '176'])} ${Math.floor(this.rand(1e6, 9e6))}`
+        : `0${Math.floor(this.rand(8000, 9999))} ${Math.floor(this.rand(1000, 99999))}`);
     const call: CallState = {
       id: `c${++this.seq.call}`,
       phone,
@@ -972,7 +1110,7 @@ export class Game {
 
   /** Polizei muss zum Einsatz: laut Einsatzart oder weil eine Person verstorben ist */
   private polizeiNoetig(truth: Truth) {
-    return !!truth.tpl.polizei || !!truth.leichensache;
+    return !!truth.tpl.polizei || !!truth.leichensache || !!truth.verlauf?.polizei;
   }
 
   /** Polizei an der Einsatzstelle: Freigabe für den Rettungsdienst im Bereitstellungsraum */
@@ -1265,16 +1403,55 @@ export class Game {
       t: this.time,
     });
     call.asked.push('wo');
+    // Rückruf nach abgebrochener Verbindung: der Anrufer macht dort weiter, wo er war
+    if (this.nachAbbruch.has(call.id)) {
+      call.transcript.push({ from: 'system', text: 'Rufnummer bekannt: Die Verbindung zu diesem Anschluss ist eben abgebrochen.', t: this.time });
+      this.anruferStimme(call, truth, '');
+      this.callerSays(call, this.pick(ABBRUCH_RUECKRUF));
+      return;
+    }
+    // Stammanrufer: Das Einsatzleitsystem kennt den Anschluss aus früheren Anrufen dieser Schicht
+    const stamm = truth.stamm ? this.stamm.get(truth.stamm) : undefined;
+    const person = STAMM_PERSONEN.find((p) => p.id === truth.stamm);
+    if (stamm && person?.festnetz && stamm.anrufe > 1)
+      call.transcript.push({
+        from: 'system',
+        text: `Anschluss bekannt: ${stamm.anrufe}. Anruf von dieser Nummer in dieser Schicht (${person.vorname} ${person.nachname}, ${stamm.address}).`,
+        t: this.time,
+      });
     const panisch = (truth.panik ?? 0) > 0;
-    const opening = this.pick(truth.tpl.opening);
+    // Weitere Anrufer zu einer bekannten Lage haben ihren eigenen Satz, sonst kommen die Varianten dazu
+    const openings = truth.main ? truth.tpl.opening : [...truth.tpl.opening, ...(VARIANTEN[truth.tpl.id]?.opening ?? [])];
+    const opening = this.pick(openings);
     this.anruferStimme(call, truth, opening);
-    this.callerSays(call, (panisch ? this.pick(PANIK_OPENING) : '') + this.fill(opening, truth));
+    const kind = truth.eigenheit === 'kind' ? kindEroeffnung(truth.tpl.id, truth.alter, truth.facts?.sex ?? 'm') : undefined;
+    this.callerSays(call, (panisch ? this.pick(PANIK_OPENING) : '') + this.fill(eigenheitEroeffnung(truth.eigenheit, opening, this.rng, kind), truth));
     // Panische Anrufer nennen den Ort nicht von selbst
     if (!truth.fake && !panisch && this.rng() < 0.7) {
       this.after(4000, () => {
         if (call.state !== 'active' || truth.whereSaid) return;
         truth.whereSaid = true;
-        this.callerSays(call, truth.spokenWhere, 1500);
+        // Manche sagen gleich dazu, wie man zu ihnen kommt
+        const zugang = truth.zugang && this.rng() < 0.3 ? ` ${truth.zugang.antwort}` : '';
+        this.callerSays(call, truth.spokenWhere + zugang, 1500);
+      });
+    }
+    // Handy: Gelegentlich bricht die Verbindung ab, der Anrufer ruft dann selbst zurück
+    if (call.aml && !panisch && !truth.main && !truth.fake && this.rng() < 0.04) {
+      this.after(this.rand(15, 35) * 1000, () => {
+        if (call.state !== 'active' || !truth.whereSaid) return;
+        call.transcript.push({ from: 'system', text: 'Verbindung unterbrochen.', t: this.time });
+        this.abgebrochen.add(call.id);
+        this.finishCall(call);
+        this.after(this.rand(20, 40) * 1000, () => {
+          const inc = truth.incidentId ? this.incident(truth.incidentId) : undefined;
+          if (inc?.firstArrival || inc?.status === 'abgeschlossen') return;
+          const neu = this.ring(truth);
+          neu.phone = call.phone;
+          neu.aml = call.aml;
+          neu.incidentId = call.incidentId;
+          this.nachAbbruch.add(neu.id);
+        });
       });
     }
   }
@@ -1342,6 +1519,12 @@ export class Game {
       this.callerSays(call, this.pick(pool));
       return;
     }
+    // Schwerhörig oder wenig Deutsch: Eine neue Frage wird öfter erst beim zweiten Mal verstanden
+    const nachfrage = eigenheitNachfrage(truth.eigenheit, qs.some((x) => !call.asked.includes(x) && x !== 'verabschieden'), this.rng);
+    if (nachfrage) {
+      this.callerSays(call, nachfrage, this.rand(900, 1800));
+      return;
+    }
     const parts: string[] = [];
     for (const qq of qs) {
       const repeated = call.asked.includes(qq) && qq !== 'wo' && qq !== 'tcpr' && qq !== 'beruhigen';
@@ -1355,13 +1538,16 @@ export class Game {
       if ((qq === 'wo' || unbestaetigt) && !truth.fake) truth.whereSaid = true;
       if (qq === 'vorerkrankung' && truth.facts && !truth.facts.vorerkrankung)
         truth.facts.vorerkrankung = vorerkrankungFuer(truth.facts.alter, truth.facts.role, (a) => this.pick(a)) ?? '';
+      const eigene = truth.tpl.answers[qq] ? [...truth.tpl.answers[qq]!, ...(VARIANTEN[truth.tpl.id]?.answers?.[qq] ?? [])] : undefined;
       const pool = unbestaetigt
         ? ADDRESS_NOT_YET_SAID
-        : truth.tpl.answers[qq] ??
+        : qq === 'zugang' && truth.zugang
+          ? [truth.zugang.antwort]
+          : eigene ??
           (truth.fake && truth.tpl.answers.was ? truth.tpl.answers.was : fallbackAnswers(qq, truth.tpl, truth.facts?.role ?? 'angehoerig', truth.facts));
       const erneut = this.erneut.get(call.id)?.art;
       const schlechter = typeof erneut === 'number' && ['zustand', 'bewusstsein', 'atmung'].includes(qq) ? ERNEUT_VERSCHLECHTERUNG[erneut].zustand : undefined;
-      let text = this.fill(schlechter ?? this.pick(pool), truth, call.phone);
+      let text = this.fill(eigenheitAntwort(truth.eigenheit, qq, schlechter ?? this.pick(pool), this.rng), truth, call.phone);
       if ((truth.panik ?? 0) > 0) text = this.pick(PANIK_PREFIX) + text;
       if (repeated && this.rng() < 0.6) text = `${this.pick(['Das hab ich doch schon gesagt!', 'Wie gesagt:', 'Nochmal:'])} ${text}`;
       parts.push(text);
@@ -1401,6 +1587,7 @@ export class Game {
     const truth = this.callTruth.get(call.id)!;
     // Absage oder Verschiebung einer Terminfahrt: gewertet wird, ob der Disponent sie umsetzt
     if (truth.bezug) return;
+    if (this.abgebrochen.has(call.id)) return;
     if (!call.incidentId) {
       const lage = truth.main ?? truth;
       if (truth.main || this.calls.some((c) => c !== call && this.callTruth.get(c.id)?.main === truth)) {
@@ -1854,6 +2041,99 @@ export class Game {
     this.returnToStation(u);
     if (frei) this.requestSpeak(u, 'info', frei);
     if (inc) this.checkClose(inc);
+    if (inc && !u.crewPlayerId && !u.fremd && this.typeOf(u)?.org === 'RD' && this.typeOf(u)?.transport && this.rng() < 0.012)
+      this.after(this.rand(60, 180) * 1000, () => this.unfallUnterwegs(u));
+  }
+
+  /**
+   * Zufällige Ereignisse auf der Anfahrt einer Computer-Besatzung: kurz aufgehalten (Bahnübergang, Stau, Umleitung)
+   * oder, selten, ein technischer Defekt, nach dem ein anderes Fahrzeug alarmiert werden muss.
+   */
+  private anfahrtEreignis(u: UnitState, inc: IncidentState, art?: 'halt' | 'defekt') {
+    if (u.crewPlayerId || u.fremd || this.typeOf(u)?.air) return;
+    const r = this.rng();
+    art ??= r < 0.004 ? 'defekt' : r < 0.035 ? 'halt' : undefined;
+    if (!art) return;
+    const unterwegs = () => u.task === 'toScene' && u.incidentId === inc.id && !!u.route;
+    if (art === 'halt') {
+      this.after(this.rand(15, 50) * 1000, () => {
+        if (!unterwegs()) return;
+        const min = Math.round(this.rand(1, 3));
+        this.halt.set(u.id, this.time + min * 60_000);
+        const text = this.pick(HALT_TEXTE).replace('{m}', String(min));
+        this.log(inc, `${shortCallsign(u.callsign)}: ${text}`);
+        this.requestSpeak(u, 'info', text);
+      });
+      return;
+    }
+    this.after(this.rand(20, 60) * 1000, () => {
+      if (!unterwegs()) return;
+      inc.unitIds = inc.unitIds.filter((id) => id !== u.id);
+      this.log(inc, `${shortCallsign(u.callsign)} technischer Defekt, fällt für den Einsatz aus`);
+      u.incidentId = undefined;
+      u.route = undefined;
+      u.eta = undefined;
+      u.hint = undefined;
+      this.routeTimes.delete(u.id);
+      this.halt.delete(u.id);
+      u.task = 'station';
+      this.defekt.add(u.id);
+      this.setStatus(u, 6);
+      this.requestSpeak(u, 'nachforderung', this.pick(DEFEKT_TEXTE), undefined, true);
+      // Nach der Reparatur bzw. dem Reifenwechsel fährt das Fahrzeug zurück auf die Wache
+      this.after(this.rand(25, 50) * 60_000, () => {
+        if (!this.defekt.delete(u.id) || u.incidentId) return;
+        this.returnToStation(u);
+        this.requestSpeak(u, 'info', 'Fahrzeug repariert und wieder einsatzbereit, rücken ein.');
+      });
+    });
+  }
+
+  /** Besatzung auf der Rückfahrt stößt auf einen Verkehrsunfall: legt selbst einen Einsatz an und erkundet */
+  private unfallUnterwegs(u: UnitState): IncidentState | undefined {
+    if (u.task !== 'returning' || u.incidentId || u.hasPatient) return undefined;
+    const tpl = ALLE_VORLAGEN.find((t) => t.id === 'thl_vu_leicht');
+    const sw = this.scn.stichworte.find((x) => x.code === tpl?.stichwort);
+    if (!tpl || !sw) return undefined;
+    const truth = this.buildTruth(tpl);
+    if (!truth) return undefined;
+    const hit = reverseGeocode(this.scn, u);
+    truth.pos = { x: u.x, y: u.y };
+    truth.address = hit?.text ?? nearestTown(this.scn.towns, u)?.name ?? 'unbekannt';
+    truth.spokenWhere = truth.address;
+    truth.callStart = this.time;
+    const inc: IncidentState = {
+      id: `i${++this.seq.inc}`,
+      nr: `E-${String(this.seq.inc).padStart(6, '0')}`,
+      stichwort: sw.code,
+      label: sw.label,
+      schlagwort: tpl.schlagwort,
+      address: truth.address,
+      x: u.x,
+      y: u.y,
+      note: `Eigenwahrnehmung ${shortCallsign(u.callsign)}: Verkehrsunfall auf der Rückfahrt`,
+      patients: truth.patients.length,
+      createdAt: this.time,
+      createdBy: shortCallsign(u.callsign),
+      status: 'laufend',
+      unitIds: [u.id],
+      log: [],
+      sondersignal: true,
+      firstArrival: this.time,
+    };
+    this.log(inc, `Einsatz durch ${shortCallsign(u.callsign)} per Funk gemeldet (Eigenwahrnehmung)`);
+    this.incidents.push(inc);
+    this.incTruth.set(inc.id, truth);
+    truth.incidentId = inc.id;
+    u.incidentId = inc.id;
+    u.route = undefined;
+    u.eta = undefined;
+    this.routeTimes.delete(u.id);
+    u.task = 'onScene';
+    this.setStatus(u, 4);
+    this.requestSpeak(u, 'info', `Auf der Rückfahrt auf einen Verkehrsunfall gestoßen, ${truth.address}. Wir halten an und erkunden, Einsatz ${inc.nr}.`);
+    this.revealAndReport(inc, truth, u);
+    return inc;
   }
 
   /** Text der Freimeldung, die eine Computer-Besatzung beim Wechsel auf Status 1 nach Sprechwunsch durchgibt */
@@ -2484,6 +2764,15 @@ export class Game {
 
   private move(u: UnitState, dtMs: number): boolean {
     if (!u.route) return false;
+    // Aufgehalten (Bahnübergang, Stau, Umleitung): steht, solange der Halt dauert
+    const halt = this.halt.get(u.id);
+    if (halt !== undefined) {
+      if (this.time < halt && u.task === 'toScene') {
+        if (u.eta !== undefined) u.eta += dtMs;
+        return false;
+      }
+      this.halt.delete(u.id);
+    }
     const rt = this.routeTimes.get(u.id);
     if (!rt) {
       u.route = undefined;
@@ -2618,7 +2907,8 @@ export class Game {
     }
     const ersterRtw = truth.fuehrtRtw === u.id;
     if (u.crewPlayerId) u.hint = 'Erkundung läuft, die Lage vor Ort wird festgestellt …';
-    else if (v.erstmeldung || ersterRtw) {
+    this.zugangPruefen(inc, truth, u, v);
+    if (!u.crewPlayerId && (v.erstmeldung || ersterRtw)) {
       const text = ersterRtw
         ? `Erstmeldung 1. RTW, Lage auf Sicht: ${v.erstmeldung ?? 'Einsatzort bestätigt, mehrere Betroffene.'} Wir übernehmen die vorläufige Einsatzleitung bis zum Eintreffen des ELRD.`
         : v.erstmeldung!;
@@ -2641,6 +2931,28 @@ export class Game {
       if (w) this.feststellung(inc, truth, w);
       else truth.reported = false;
     });
+  }
+
+  /**
+   * Besonderheit beim Zugang (Hund, Klingel, Hinterhof): Steht der Hinweis im Einsatz, sind die Kräfte vorgewarnt.
+   * Sonst suchen sie den Zugang, die Erkundung dauert länger, und die Besatzung meldet sich per Funk.
+   */
+  private zugangPruefen(inc: IncidentState, truth: Truth, u: UnitState, v: Verlauf) {
+    const z = truth.zugang;
+    if (!z?.verzoegerung || truth.zugangGeprueft) return;
+    truth.zugangGeprueft = true;
+    const eingetragen = [inc.note, inc.zusatz, inc.objekt, inc.patient].filter(Boolean).join(' ');
+    if (z.hinweis?.test(eingetragen)) {
+      this.addScore(5, `${inc.nr}: Hinweis zum Zugang an die Kräfte weitergegeben`);
+      return;
+    }
+    v.erkundungMs += this.rand(z.verzoegerung[0], z.verzoegerung[1]) * 1000;
+    this.log(inc, `${shortCallsign(u.callsign)}: ${z.funk}`);
+    if (u.crewPlayerId) u.hint = `${z.funk} Bitte an die Leitstelle melden (Status 5).`;
+    else
+      this.after(this.rand(10, 20) * 1000, () => {
+        if (u.incidentId === inc.id && u.task === 'onScene' && !truth.erkundet) this.requestSpeak(u, 'info', z.funk!);
+      });
   }
 
   /** Anrufer meldet sich erneut, solange noch niemand eingetroffen ist: Nachfrage oder Verschlechterung */
@@ -3330,10 +3642,44 @@ export class Game {
     if (inc.wiedereroeffnet) return;
     const truth = this.incTruth.get(inc.id);
     if (truth?.workDone) this.addScore(10, `${inc.nr}: Einsatz erfolgreich abgearbeitet`);
+    if (truth) this.folgeeinsatzPlanen(inc, truth);
     if (truth?.leichensache && !inc.kit) this.addScore(-3, `${inc.nr}: KIT für die Angehörigen nicht verständigt`);
     if (truth && this.polizeiNoetig(truth) && !truth.fake && !inc.polizei) this.addScore(-5, `${inc.nr}: Polizei nicht verständigt`);
     else if (manual && truth?.aenderung?.art === 'absage' && !inc.firstArrival) this.addScore(10, `${inc.nr}: Abgesagte Terminfahrt storniert`);
     else if (manual && truth && truth.stichwort && truth.tpl !== BMA_TEMPLATE) this.addScore(-15, `${inc.nr}: Einsatz vorzeitig geschlossen`);
+  }
+
+  /**
+   * Folgeeinsatz an derselben Adresse: Glutnest nach einem Brand, oder der Patient, der vorhin nicht mitwollte,
+   * lässt sich jetzt doch abholen. sicher: immer (für Tests); nach: Verzögerung in Minuten.
+   */
+  folgeeinsatzPlanen(inc: IncidentState, truth: Truth, sicher = false, nach?: number) {
+    if (truth.generic || truth.fake || truth.folge || truth.main || truth.stamm || !truth.workDone) return;
+    const sw = truth.stichwort;
+    let tplId: string | undefined;
+    if (sw.startsWith('B') && sw !== 'B BMA' && ['wohnung', 'objekt'].includes(truth.tpl.where) && (sicher || this.rng() < 0.15)) tplId = 'folge_glutnest';
+    else if (sw.startsWith('RD') && truth.verlauf?.keinTransport && truth.tpl.where === 'wohnung' && (sicher || this.rng() < 0.4)) tplId = 'folge_doch_schlechter';
+    const tpl = ALLE_VORLAGEN.find((t) => t.id === tplId);
+    if (!tpl) return;
+    this.after((nach ?? this.rand(20, 60)) * 60_000, () => {
+      const glut = tpl.id === 'folge_glutnest';
+      const neu = this.buildTruth(glut ? tpl : { ...tpl, sex: truth.facts?.sex, age: [truth.alter, truth.alter] });
+      if (!neu) return;
+      neu.pos = truth.pos;
+      neu.address = truth.address;
+      neu.spokenWhere = truth.spokenWhere;
+      neu.objekt = truth.objekt;
+      neu.folge = true;
+      neu.erneut = 'zufall';
+      if (!glut && truth.facts && neu.facts) {
+        // Ein Angehöriger aus demselben Haushalt ruft vom selben Anschluss an
+        neu.facts.nachname = truth.facts.nachname;
+        neu.name = `${neu.name.split(' ')[0]} ${truth.facts.nachname}`;
+        neu.facts.name = neu.name;
+        if (inc.rueckruf && /^0\d/.test(inc.rueckruf)) neu.festePhone = inc.rueckruf;
+      }
+      this.ring(neu);
+    });
   }
 
   /** Abgeschlossenen Einsatz wieder in die Einsatzliste holen (auch aus dem Archiv) */
@@ -3452,6 +3798,13 @@ export class Game {
     return Math.floor(this.clockStart + this.time / 60000);
   }
 
+  /** Wochentag der Spielzeit (0 = Sonntag) */
+  wochentag(): number {
+    const d = new Date(this.startDate);
+    d.setDate(d.getDate() + Math.floor(this.gameMinute() / 1440));
+    return d.getDay();
+  }
+
   /** Ist der Fachbereich der Klinik in IVENA abgemeldet? */
   abgemeldet(hospitalId: string, fach: string) {
     return this.ivena.abmeldungen.find((a) => a.hospitalId === hospitalId && a.fach === fach);
@@ -3527,6 +3880,7 @@ export class Game {
       if (u.task !== 'station' || u.incidentId) active.set(u.callsign, u);
     }
     for (const u of this.units) {
+      if (this.defekt.has(u.id)) continue;
       const plan = this.dienst.get(u.id);
       if (!plan && !this.units.some((o) => o !== u && o.callsign === u.callsign)) continue;
       let on = inDienst(plan, this.startDate, minute);
@@ -3762,6 +4116,7 @@ export class Game {
         this.setStatus(u, 3);
         this.log(inc, `${shortCallsign(u.callsign)} Status 3`);
         this.startRoute(u, inc, true);
+        this.anfahrtEreignis(u, inc);
       }
       if (u.route) {
         const arrived = this.move(u, dt);
