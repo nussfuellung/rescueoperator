@@ -1238,7 +1238,6 @@ const SELF: Partial<Record<QuestionId, string[]>> = {
   alter: ['Ich bin {alter}.', '{alter} Jahre.'],
   atmung: ['Ich krieg schon Luft, ja... aber schwer.', 'Atmen geht, ja.'],
   bewusstsein: ['Ich red doch mit Ihnen!', 'Ja, ich bin wach.'],
-  vorerkrankung: ['Ich hab Bluthochdruck, dafür nehm ich Tabletten.', 'Eigentlich nichts. Nur was mit dem Blutdruck.'],
   zustand: ['Mir geht es nicht gut, ehrlich gesagt.'],
 };
 
@@ -1246,13 +1245,6 @@ const RELATIVE: Partial<Record<QuestionId, string[]>> = {
   alter: ['{Er} ist {alter}.', '{alter} Jahre alt.', 'Äh... {alter}. Ja, {alter}.'],
   atmung: ['Ja, {er} atmet normal.', 'Ja, man sieht, wie sich der Brustkorb hebt.'],
   bewusstsein: ['Ja, {er} ist wach und redet mit mir.', 'Ja, {er} macht die Augen auf, wenn ich {ihn} anspreche.'],
-  vorerkrankung: [
-    '{Er} hat Bluthochdruck und nimmt Tabletten.',
-    'Zucker hat {er}, und was mit dem Herzen.',
-    '{Er} nimmt Blutverdünner, Marcumar glaub ich.',
-    'Nein, eigentlich ist {er} gesund.',
-    'COPD, {er} hat ein Sauerstoffgerät daheim.',
-  ],
 };
 
 const BYSTANDER: Partial<Record<QuestionId, string[]>> = {
@@ -1265,9 +1257,7 @@ const BYSTANDER: Partial<Record<QuestionId, string[]>> = {
 
 const STAFF: Partial<Record<QuestionId, string[]>> = {
   alter: ['{HerrFrau} {nachname} ist {alter}.', '{alter} Jahre, Moment, ich schau in die Akte... ja, {alter}.'],
-  vorerkrankung: ['Er hat Herzinsuffizienz, Diabetes und eine Demenz. Die Medikamentenliste geben wir mit.'],
-  atmung: ['Er atmet etwas schnell, Sättigung 91 Prozent.'],
-  bewusstsein: ['Er ist wach, aber wie immer etwas verwirrt.'],
+  atmung: ['{Er} atmet etwas schnell, Sättigung 91 Prozent.'],
   zugang: ['Haupteingang, dann zweiter Stock, Station B. Ich warte am Eingang.'],
   wer: ['{Pflege} {vorname} vom {objekt}.', '{Pflege} {vorname}, Station B.'],
 };
@@ -1303,10 +1293,92 @@ const BY_PLACE: Partial<Record<LocationKind, string[]>> = {
   objekt: ['Am Haupteingang, da wartet jemand von uns.'],
 };
 
+/**
+ * Vorerkrankungen, die zu Alter und Anrufer passen. Patient selbst, Angehörige und Personal kennen sie,
+ * Passanten und Polizei nicht (dann undefined, es greifen deren eigene Antworten).
+ * Wird beim Anlegen des Notrufs einmal ausgewürfelt, damit eine wiederholte Frage dieselbe Antwort bekommt.
+ */
+export function vorerkrankungFuer(alter: number, role: CallerRole, pick: <T>(a: T[]) => T): string | undefined {
+  if (role === 'passant' || role === 'polizei') return undefined;
+  const band = alter < 12 ? 'kind' : alter < 30 ? 'jung' : alter < 60 ? 'mittel' : 'alt';
+  return pick(VORERKRANKUNG[role][band]);
+}
+
+type Altersband = 'kind' | 'jung' | 'mittel' | 'alt';
+const VORERKRANKUNG: Record<'selbst' | 'angehoerig' | 'personal', Record<Altersband, string[]>> = {
+  selbst: {
+    // Kinder rufen nicht selbst an; falls doch, antworten sie wie Jugendliche
+    kind: ['Nein, ich bin nicht krank.', 'Ich hab Asthma, aber mein Spray hab ich dabei.'],
+    jung: ['Nein, ich bin eigentlich gesund.', 'Nur Asthma, dafür hab ich ein Spray.', 'Nichts, ich nehm auch keine Medikamente.', 'Heuschnupfen, sonst nichts.'],
+    mittel: [
+      'Ich hab Bluthochdruck, dafür nehm ich Tabletten.',
+      'Eigentlich nichts. Nur was mit dem Blutdruck.',
+      'Nein, ich bin sonst gesund.',
+      'Was mit der Schilddrüse, da nehm ich Tabletten.',
+      'Zucker, Typ 2, das hab ich mit Tabletten ganz gut im Griff.',
+    ],
+    alt: [
+      'Ich hab Bluthochdruck, dafür nehm ich Tabletten.',
+      'Zucker und Bluthochdruck, ich nehm einiges an Tabletten.',
+      'Ich hab schon zwei Stents im Herz.',
+      'Ich nehm Blutverdünner, wegen dem Vorhofflimmern.',
+      'Eigentlich nichts. Nur was mit dem Blutdruck.',
+    ],
+  },
+  angehoerig: {
+    kind: [
+      'Nein, {er} ist sonst gesund.',
+      'Nein, nichts. {Er} war bisher nie krank.',
+      '{Er} hat ein bisschen Asthma, dafür gibt es ein Spray.',
+      '{Er} hat eine Erdnussallergie, sonst nichts.',
+      '{Er} kam zu früh auf die Welt, aber seitdem war alles gut.',
+    ],
+    jung: [
+      'Nein, eigentlich ist {er} gesund.',
+      '{Er} hat Asthma, nimmt ein Spray.',
+      'Nicht dass ich wüsste, {er} nimmt keine Medikamente.',
+      'Heuschnupfen hat {er}, sonst nichts.',
+    ],
+    mittel: [
+      '{Er} hat Bluthochdruck und nimmt Tabletten.',
+      'Nein, eigentlich ist {er} gesund.',
+      '{Er} hat Zucker, Typ 2, nimmt Tabletten.',
+      'Was mit der Schilddrüse, sonst nichts.',
+      '{Er} raucht viel, aber krank ist {er} eigentlich nicht.',
+    ],
+    alt: [
+      '{Er} hat Bluthochdruck und nimmt Tabletten.',
+      'Zucker hat {er}, und was mit dem Herzen.',
+      '{Er} nimmt Blutverdünner, Marcumar glaub ich.',
+      'Nein, eigentlich ist {er} gesund.',
+      'COPD, {er} hat ein Sauerstoffgerät daheim.',
+    ],
+  },
+  personal: {
+    kind: ['Keine Vorerkrankungen bekannt, die Eltern sind informiert.', 'Laut den Eltern ist {er} gesund, Medikamente nimmt {er} keine.'],
+    jung: ['Keine Vorerkrankungen bekannt, die Eltern sind informiert.', 'Laut Unterlagen nur Asthma, sonst nichts.'],
+    mittel: [
+      'Bluthochdruck, sonst nichts Relevantes. Die Unterlagen geben wir mit.',
+      'Keine relevanten Vorerkrankungen bekannt, der Arztbrief geht mit.',
+      'Diabetes Typ 2 und Bluthochdruck. Die Medikamentenliste geben wir mit.',
+    ],
+    alt: [
+      '{Er} hat Herzinsuffizienz, Diabetes und eine Demenz. Die Medikamentenliste geben wir mit.',
+      'Vorhofflimmern, {er} bekommt Eliquis. Dazu Bluthochdruck. Die Medikamentenliste geben wir mit.',
+      'Demenz und Parkinson, {er} ist sonst recht stabil. Die Unterlagen liegen bereit.',
+    ],
+  },
+};
+
+/** Personal einer Einrichtung beschreibt das Bewusstsein: nur alte Heimbewohner sind "wie immer etwas verwirrt" */
+const STAFF_BEWUSSTSEIN = { alt: ['{Er} ist wach, aber wie immer etwas verwirrt.'], sonst: ['{Er} ist wach und ansprechbar.', 'Ja, {er} ist wach und antwortet.'] };
+
 /** Standardantworten, wenn die Vorlage nichts Eigenes vorsieht */
-export function fallbackAnswers(q: QuestionId, tpl: IncidentTemplate, role: CallerRole): string[] {
+export function fallbackAnswers(q: QuestionId, tpl: IncidentTemplate, role: CallerRole, facts?: Pick<CallerFacts, 'alter' | 'vorerkrankung'>): string[] {
   const hasPatient = !!tpl.patients?.length || tpl.stichwort.startsWith('RD');
   if (!hasPatient && NO_PATIENT[q]) return NO_PATIENT[q]!;
+  if (q === 'vorerkrankung' && facts?.vorerkrankung) return [facts.vorerkrankung];
+  if (q === 'bewusstsein' && role === 'personal') return (facts?.alter ?? 80) >= 70 ? STAFF_BEWUSSTSEIN.alt : STAFF_BEWUSSTSEIN.sonst;
   const byRole = { selbst: SELF, angehoerig: RELATIVE, passant: BYSTANDER, personal: STAFF, polizei: POLICE }[role];
   if (byRole[q]) return byRole[q]!;
   if (q === 'zugang') return BY_PLACE[tpl.where] ?? ['Sie sehen uns, wir warten draußen.'];
